@@ -712,6 +712,317 @@ describe("admin project-scoped media", () => {
 });
 
 describe("client release-scoped images", () => {
+  it("exposes an explicit client image DTO allowlist without storage metadata", async () => {
+    const secretFilename = "SECRET_INTERNAL_RACK_PHOTO_781.png";
+    const rawUrl = `/uploads/internal/project-secret/${secretFilename}`;
+    const assetPath = `releases/secret-project/secret-version/${secretFilename}`;
+    const filesystemPath = "/opt/daogreen-spec/shared/uploads/secret.png";
+    writeUpload(`internal/project-secret/${secretFilename}`, PNG);
+    seedProject("p1", {
+      items: [clientItem()],
+      token: "token-p1",
+      manualParams: {
+        projectSchemes: [
+          {
+            id: "safe-release-image",
+            title: "Safe published image",
+            url: rawUrl,
+            clientVisible: true,
+            mimeType: "image/png",
+          },
+        ],
+      },
+    });
+    createVersion("p1", "admin", { force: true });
+
+    // Simulate a legacy/future storage-shaped manifest entry at the trust boundary.
+    const row = db
+      .prepare("SELECT id, snapshot FROM spec_versions WHERE project_id = ? ORDER BY version_number DESC")
+      .get("p1");
+    const snapshot = JSON.parse(row.snapshot);
+    snapshot.imageManifest.projectSchemes[0] = {
+      ...snapshot.imageManifest.projectSchemes[0],
+      url: rawUrl,
+      assetPath,
+      path: filesystemPath,
+      filename: secretFilename,
+      originalFilename: secretFilename,
+      storagePath: filesystemPath,
+      absolutePath: filesystemPath,
+      sourcePath: filesystemPath,
+      sourceProjectId: "secret-project",
+      sourceVersionId: "secret-version",
+      debug: { filesystemPath },
+    };
+    snapshot.imageManifest.projectSchemes.push({
+      id: "missing-release-image",
+      title: "Missing published image",
+      mimeType: "image/png",
+      url: "/uploads/internal/project-secret/missing-secret.png",
+      absolutePath: "/opt/daogreen-spec/shared/uploads/missing-secret.png",
+    });
+    db.prepare("UPDATE spec_versions SET snapshot = ? WHERE id = ?").run(
+      JSON.stringify(snapshot),
+      row.id,
+    );
+
+    const app = clientApp();
+    const dto = await httpRequest(app, "GET", "/api/client/p/token-p1");
+    expect(dto.status).toBe(200);
+    const image = dto.body.project.clientImages.projectSchemes[0];
+    expect(Object.keys(image).sort()).toEqual(["accessUrl", "id", "mimeType", "title"]);
+    expect(image).toEqual({
+      id: "safe-release-image",
+      accessUrl: "/api/client/p/token-p1/images/safe-release-image",
+      title: "Safe published image",
+      mimeType: "image/png",
+    });
+    const serialized = JSON.stringify(dto.body);
+    for (const secret of [secretFilename, rawUrl, assetPath, filesystemPath, "secret-project", "secret-version"]) {
+      expect(serialized).not.toContain(secret);
+    }
+
+    const bytes = await httpRequest(
+      app,
+      "GET",
+      "/api/client/p/token-p1/images/safe-release-image",
+    );
+    expect(bytes.status).toBe(200);
+    expect(bytes.headers["content-type"]).toContain("image/png");
+    expect(bytes.headers["content-disposition"]).not.toContain(secretFilename);
+    expect(bytes.buffer).toEqual(PNG);
+
+    const rawUrlBypass = await httpRequest(
+      app,
+      "GET",
+      `/api/client/p/token-p1/images/${encodeURIComponent(rawUrl)}`,
+    );
+    expect([400, 404]).toContain(rawUrlBypass.status);
+    const guessedFilename = await httpRequest(
+      app,
+      "GET",
+      `/api/client/p/token-p1/images/${secretFilename}`,
+    );
+    expect(guessedFilename.status).toBe(404);
+    const missing = await httpRequest(
+      app,
+      "GET",
+      "/api/client/p/token-p1/images/missing-release-image",
+    );
+    expect(missing.status).toBe(404);
+    expect(missing.text).not.toContain("/opt/daogreen-spec");
+    expect(missing.text).not.toContain("missing-secret.png");
+  });
+
+  it("serves a frozen image from an incomplete legacy publication without live fallback", async () => {
+    const legacyUrl = writeUpload("projects/p1/legacy-image.png", PNG);
+    seedProject("p1", {
+      items: [clientItem()],
+      token: "token-p1",
+      manualParams: {
+        projectSchemes: [{
+          id: "floorPlanUrl",
+          title: "Legacy plan",
+          url: legacyUrl,
+          clientVisible: true,
+          mimeType: "image/*",
+        }],
+      },
+    });
+    createVersion("p1", "admin", { force: true });
+    const row = db
+      .prepare("SELECT id, snapshot FROM spec_versions WHERE project_id = ? ORDER BY version_number DESC")
+      .get("p1");
+    const snapshot = JSON.parse(row.snapshot);
+    snapshot.schema = "release_v1";
+    delete snapshot.stellageCounts;
+    delete snapshot.documentManifest;
+    db.prepare("UPDATE spec_versions SET snapshot = ? WHERE id = ?").run(JSON.stringify(snapshot), row.id);
+
+    const app = clientApp();
+    const dto = await httpRequest(app, "GET", "/api/client/p/token-p1");
+    expect(dto.status).toBe(200);
+    expect(dto.body.project.clientImages.projectSchemes[0]).toMatchObject({
+      id: "floorPlanUrl",
+      mimeType: "image/png",
+      accessUrl: "/api/client/p/token-p1/images/floorPlanUrl",
+    });
+    const bytes = await httpRequest(app, "GET", "/api/client/p/token-p1/images/floorPlanUrl");
+    expect(bytes.status).toBe(200);
+    expect(bytes.buffer).toEqual(PNG);
+  });
+
+  it("keeps historical image bytes bound to the exact admin project/version route", async () => {
+    const oldUrl = writeUpload("projects/p1/old.png", PNG);
+    const currentUrl = writeUpload("projects/p1/current.jpg", JPEG);
+    seedProject("p1", {
+      items: [clientItem()],
+      token: "token-p1",
+      manualParams: {
+        projectSchemes: [{ id: "old-image", title: "Old plan", url: oldUrl, clientVisible: true, mimeType: "image/png" }],
+      },
+    });
+    createVersion("p1", "admin", { force: true });
+    const oldVersion = db
+      .prepare("SELECT id, snapshot FROM spec_versions WHERE project_id = ? ORDER BY version_number DESC")
+      .get("p1");
+    const oldSnapshot = JSON.parse(oldVersion.snapshot);
+    oldSnapshot.imageManifest.projectSchemes[0].assetPath = "releases/secret-project/secret-version/old.png";
+    oldSnapshot.imageManifest.projectSchemes[0].absolutePath = "/opt/daogreen-spec/shared/uploads/secret.png";
+    db.prepare("UPDATE spec_versions SET snapshot = ? WHERE id = ?").run(JSON.stringify(oldSnapshot), oldVersion.id);
+
+    const project = loadProject("p1");
+    db.prepare("UPDATE projects SET manual_params = ? WHERE id = ?").run(
+      JSON.stringify({
+        ...project.manualParams,
+        projectSchemes: [{ id: "current-image", title: "Current plan", url: currentUrl, clientVisible: true, mimeType: "image/jpeg" }],
+      }),
+      "p1",
+    );
+    createVersion("p1", "admin", { force: true });
+    const currentVersion = db
+      .prepare("SELECT id FROM spec_versions WHERE project_id = ? ORDER BY version_number DESC")
+      .get("p1");
+
+    seedProject("p2", { items: [clientItem("it2")], token: "token-p2" });
+    createVersion("p2", "admin", { force: true });
+
+    const app = adminApp();
+    const headers = { "X-Admin-Key": ADMIN_KEY };
+    const previewPath = `/api/projects/p1/versions/${oldVersion.id}/client-preview`;
+    const preview = await httpRequest(app, "GET", previewPath, { headers });
+    expect(preview.status).toBe(200);
+    const image = preview.body.project.clientImages.projectSchemes[0];
+    expect(Object.keys(image).sort()).toEqual(["accessUrl", "id", "mimeType", "title"]);
+    expect(image.accessUrl).toBe(`/api/projects/p1/versions/${oldVersion.id}/images/old-image`);
+    expect(JSON.stringify(preview.body)).not.toContain("/opt/daogreen-spec");
+    expect(JSON.stringify(preview.body)).not.toContain("releases/secret-project");
+
+    const noAuth = await httpRequest(app, "GET", image.accessUrl);
+    expect(noAuth.status).toBe(401);
+    const oldBytes = await httpRequest(app, "GET", image.accessUrl, { headers });
+    expect(oldBytes.status).toBe(200);
+    expect(oldBytes.buffer).toEqual(PNG);
+
+    const activeVersionMix = await httpRequest(
+      app,
+      "GET",
+      `/api/projects/p1/versions/${currentVersion.id}/images/old-image`,
+      { headers },
+    );
+    expect(activeVersionMix.status).toBe(404);
+    const crossProject = await httpRequest(
+      app,
+      "GET",
+      `/api/projects/p2/versions/${oldVersion.id}/images/old-image`,
+      { headers },
+    );
+    expect(crossProject.status).toBe(404);
+  });
+
+  it("keeps a demo-v9-shaped fixture with four schemes and four rack images displayable", async () => {
+    const schemes = Array.from({ length: 4 }, (_, index) => ({
+      id: `demo-scheme-${index + 1}`,
+      title: `Demo scheme ${index + 1}`,
+      url: writeUpload(`projects/demo/scheme-${index + 1}.png`, PNG),
+      mimeType: "image/png",
+      clientVisible: true,
+      sortOrder: index,
+    }));
+    const rackImages = Array.from({ length: 4 }, (_, index) => ({
+      id: `demo-rack-image-${index + 1}`,
+      title: `Demo rack image ${index + 1}`,
+      url: writeUpload(`projects/demo/rack-${index + 1}.png`, PNG),
+      mimeType: "image/png",
+      clientVisible: true,
+      sortOrder: index,
+    }));
+    seedProject("demo", {
+      items: [clientItem()],
+      token: "demo-social-token",
+      manualParams: { projectSchemes: schemes },
+      stellageConfigs: [{ id: "demo-rack", name: "Demo rack", extraImages: rackImages }],
+    });
+    createVersion("demo", "admin", { force: true });
+    // Remove all live image references. Frozen manifest membership must remain authoritative.
+    const publishedDemo = loadProject("demo");
+    db.prepare("UPDATE projects SET manual_params = ?, stellage_configs = ? WHERE id = ?").run(
+      JSON.stringify({ ...publishedDemo.manualParams, projectSchemes: [] }),
+      JSON.stringify([]),
+      "demo",
+    );
+    const row = db
+      .prepare("SELECT id, snapshot FROM spec_versions WHERE project_id = ? ORDER BY version_number DESC")
+      .get("demo");
+    const snapshot = JSON.parse(row.snapshot);
+    for (const image of [
+      ...snapshot.imageManifest.projectSchemes,
+      ...snapshot.imageManifest.rackImages,
+    ]) {
+      image.storagePath = `/opt/daogreen-spec/shared/uploads/${image.id}.png`;
+      image.originalFilename = `SECRET_${image.id}.png`;
+      image.sourceProjectId = "demo-source-project";
+    }
+    db.prepare("UPDATE spec_versions SET version_number = 9, snapshot = ? WHERE id = ?").run(
+      JSON.stringify(snapshot),
+      row.id,
+    );
+
+    const app = clientApp();
+    const response = await httpRequest(app, "GET", "/api/client/p/demo-social-token");
+    expect(response.status).toBe(200);
+    const images = response.body.project.clientImages;
+    expect(images.projectSchemes).toHaveLength(4);
+    expect(images.rackImages).toHaveLength(4);
+    for (const image of images.projectSchemes) {
+      expect(Object.keys(image).sort()).toEqual(["accessUrl", "id", "mimeType", "title"]);
+    }
+    for (const image of images.rackImages) {
+      expect(Object.keys(image).sort()).toEqual([
+        "accessUrl",
+        "id",
+        "mimeType",
+        "rackId",
+        "rackTitle",
+        "title",
+      ]);
+    }
+    const serialized = JSON.stringify(response.body);
+    expect(serialized).not.toContain("/opt/daogreen-spec/shared/uploads");
+    expect(serialized).not.toContain("SECRET_demo-");
+    expect(serialized).not.toContain("demo-source-project");
+
+    for (const image of [...images.projectSchemes, ...images.rackImages]) {
+      const bytes = await httpRequest(app, "GET", image.accessUrl);
+      expect(bytes.status).toBe(200);
+      expect(bytes.headers["content-type"]).toContain("image/png");
+      expect(bytes.buffer).toEqual(PNG);
+    }
+  });
+
+  it("fails safely when the publication pointer is disabled", async () => {
+    const imageUrl = writeUpload("projects/p1/disabled.png", PNG);
+    seedProject("p1", {
+      items: [clientItem()],
+      token: "token-p1",
+      manualParams: {
+        projectSchemes: [{ id: "disabled-image", title: "Disabled", url: imageUrl, clientVisible: true }],
+      },
+    });
+    createVersion("p1", "admin", { force: true });
+    const project = loadProject("p1");
+    const { publishedRelease: _disabled, ...manualParams } = project.manualParams;
+    db.prepare("UPDATE projects SET manual_params = ? WHERE id = ?").run(JSON.stringify(manualParams), "p1");
+
+    const response = await httpRequest(
+      clientApp(),
+      "GET",
+      "/api/client/p/token-p1/images/disabled-image",
+    );
+    expect(response.status).toBe(403);
+    expect(response.text).not.toContain(imageUrl);
+  });
+
   it("serves published visible image; hidden not in manifest; wrong token blocked", async () => {
     const visible = writeUpload("projects/p1/vis.jpg", JPEG);
     const hidden = writeUpload("projects/p1/hid.jpg", JPEG);

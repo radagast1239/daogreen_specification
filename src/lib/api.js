@@ -44,6 +44,20 @@ export function clearAdminKey() {
   localStorage.removeItem(ADMIN_KEY_STORAGE);
 }
 
+export async function fetchAdminImageBlob(accessUrl) {
+  const path = String(accessUrl || "").trim();
+  if (!/^\/api\/projects\/[^/?#]+\/versions\/[^/?#]+\/images\/[^/?#]+$/.test(path)) {
+    throw new Error("Invalid historical image URL");
+  }
+  const res = await fetch(`${API}${path}`, {
+    method: "GET",
+    headers: adminFetchHeaders(),
+    credentials: "include",
+  });
+  if (!res.ok) throw new Error(`Не удалось открыть изображение (${res.status})`);
+  return res.blob();
+}
+
 async function request(path, { method = "GET", body, admin = true, token } = {}) {
   const headers = { "Content-Type": "application/json" };
   if (admin) {

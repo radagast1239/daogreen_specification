@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { api, photoSrc } from "../lib/api.js";
+import { api, fetchAdminImageBlob, photoSrc } from "../lib/api.js";
 import { money } from "../store/helpers.js";
 import { publishedPlannedTotal } from "../../shared/publishedPurchaseTotals.js";
 
@@ -28,6 +28,23 @@ export default function HistoricalReleasePreviewModal({ projectId, versionId, on
   const [data, setData] = useState(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
+  const [mediaError, setMediaError] = useState("");
+
+  const openHistoricalImage = async (image) => {
+    const popup = window.open("", "_blank");
+    if (popup) popup.opener = null;
+    try {
+      setMediaError("");
+      const blob = await fetchAdminImageBlob(image?.accessUrl);
+      const blobUrl = URL.createObjectURL(blob);
+      if (popup) popup.location.href = blobUrl;
+      else window.open(blobUrl, "_blank", "noopener,noreferrer");
+      window.setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000);
+    } catch (e) {
+      if (popup) popup.close();
+      setMediaError(e.message || "Не удалось открыть изображение");
+    }
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -118,6 +135,7 @@ export default function HistoricalReleasePreviewModal({ projectId, versionId, on
 
           {loading && <p className="muted">Загрузка…</p>}
           {error && <p style={{ color: "var(--danger)" }}>{error}</p>}
+          {mediaError && <p style={{ color: "var(--danger)" }}>{mediaError}</p>}
 
           {!loading && project && (
             <div data-testid="historical-preview-body">
@@ -206,9 +224,14 @@ export default function HistoricalReleasePreviewModal({ projectId, versionId, on
                   <h3 style={{ fontSize: 15, margin: "0 0 8px" }}>Схемы</h3>
                   <div className="row wrap" style={{ gap: 8, marginBottom: 12 }}>
                     {schemes.map((img) => (
-                      <a key={img.id || img.url} href={photoSrc(img.url)} target="_blank" rel="noreferrer">
-                        {img.title || img.url}
-                      </a>
+                      <button
+                        key={img.id}
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() => openHistoricalImage(img)}
+                      >
+                        {img.title || "Схема"}
+                      </button>
                     ))}
                   </div>
                 </>
@@ -219,9 +242,14 @@ export default function HistoricalReleasePreviewModal({ projectId, versionId, on
                   <h3 style={{ fontSize: 15, margin: "0 0 8px" }}>Изображения стеллажей</h3>
                   <div className="row wrap" style={{ gap: 8, marginBottom: 12 }}>
                     {racks.map((img) => (
-                      <a key={img.id || img.url} href={photoSrc(img.url)} target="_blank" rel="noreferrer">
-                        {img.title || img.url}
-                      </a>
+                      <button
+                        key={img.id}
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() => openHistoricalImage(img)}
+                      >
+                        {img.title || "Изображение стеллажа"}
+                      </button>
                     ))}
                   </div>
                 </>

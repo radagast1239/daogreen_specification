@@ -72,6 +72,7 @@ import {
   isLegacyReleaseIncomplete,
   isPublishWorkflowStatus,
   parsePublishedRelease,
+  parseReleaseSnapshot,
 } from "../../../shared/projectPublishedRelease.js";
 import {
   resolveCurrencyPersistFromBody,
@@ -125,6 +126,11 @@ import {
   isUrlInFrozenClientMedia,
   isClientMediaLocalServePath,
 } from "../services/clientMediaAllowlist.js";
+import {
+  buildClientImageDtoManifest,
+  isSafeClientImageId,
+  safeClientImageFilename,
+} from "../services/clientImageDto.js";
 
 const router = Router();
 
@@ -1491,11 +1497,47 @@ api.get("/:id/versions/:versionId/client-preview", (req, res) => {
   if (!p) return res.status(404).json({ error: "Not found" });
   const preview = buildHistoricalClientPreview(req.params.id, req.params.versionId, p);
   if (!preview) return res.status(404).json({ error: "Not found", code: "VERSION_NOT_FOUND" });
+  if (preview.project?.clientImages) {
+    preview.project.clientImages = buildClientImageDtoManifest(preview.project.clientImages, {
+      accessBaseUrl: `/api/projects/${encodeURIComponent(req.params.id)}/versions/${encodeURIComponent(req.params.versionId)}/images`,
+    });
+  }
   const branding = loadBrandingSettings();
   res.json({
     ...preview,
     branding,
     brandingNote: "live_global_branding",
+  });
+});
+
+/** Exact historical release image — admin auth is enforced by the projects router mount. */
+api.get("/:id/versions/:versionId/images/:imageId", (req, res) => {
+  const imageId = String(req.params.imageId || "").trim();
+  if (!isSafeClientImageId(imageId)) {
+    return res.status(400).json({ error: "Invalid image id" });
+  }
+
+  const version = loadVersionRow(req.params.id, req.params.versionId);
+  if (!version) return res.status(404).json({ error: "Not found" });
+
+  let parsedSnapshot;
+  try {
+    parsedSnapshot = parseReleaseSnapshot(JSON.parse(version.snapshot || "[]"));
+  } catch {
+    return res.status(404).json({ error: "Not found" });
+  }
+  const entry = findManifestImageById(parsedSnapshot.imageManifest, imageId);
+  if (!entry) return res.status(404).json({ error: "Not found" });
+
+  const url = String(entry.url || "").trim();
+  if (/^https?:\/\//i.test(url) || !url.startsWith("/uploads/")) {
+    return res.status(404).json({ error: "Not found" });
+  }
+  return sendSafeUploadFile(res, {
+    url,
+    filename: safeClientImageFilename(entry),
+    inline: true,
+    cacheControl: "private, max-age=300",
   });
 });
 
@@ -1887,18 +1929,9 @@ export function getClientProjectDocuments(projectId) {
 }
 
 function attachClientImageAccessUrls(manifest, token) {
-  const mapEntry = (img) => {
-    const id = String(img?.id || "").trim();
-    if (!id) return { ...img };
-    return {
-      ...img,
-      accessUrl: `/api/client/p/${encodeURIComponent(token)}/images/${encodeURIComponent(id)}`,
-    };
-  };
-  return {
-    projectSchemes: (manifest?.projectSchemes || []).map(mapEntry),
-    rackImages: (manifest?.rackImages || []).map(mapEntry),
-  };
+  return buildClientImageDtoManifest(manifest, {
+    accessBaseUrl: `/api/client/p/${encodeURIComponent(token)}/images`,
+  });
 }
 
 function serveClientProject(req, res) {
@@ -2265,12 +2298,8 @@ function serveClientReleaseImage(req, res) {
   if (!parsedSnapshot?.items?.length) {
     return res.status(403).json({ error: "Published release snapshot missing", code: "PUBLISHED_SNAPSHOT_MISSING" });
   }
-  if (isLegacyReleaseIncomplete(parsedSnapshot)) {
-    return res.status(404).json({ error: "Not found" });
-  }
-
   const imageId = String(req.params.imageId || "").trim();
-  if (!imageId || imageId.includes("..") || imageId.includes("/") || imageId.includes("\\")) {
+  if (!isSafeClientImageId(imageId)) {
     return res.status(400).json({ error: "Invalid image id" });
   }
 
@@ -2289,7 +2318,7 @@ function serveClientReleaseImage(req, res) {
   // still serve ONLY the frozen manifest URL (membership = release scope), never live project lookup.
   return sendSafeUploadFile(res, {
     url,
-    filename: path.basename(url) || "image",
+    filename: safeClientImageFilename(entry),
     inline: true,
     cacheControl: "private, max-age=300",
   });

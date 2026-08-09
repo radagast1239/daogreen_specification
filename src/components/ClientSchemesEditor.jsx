@@ -356,7 +356,7 @@ export function ClientSchemesViewer({ manualParams, images, language = "ru" }) {
       </p>
       <div className="client-schemes-viewer__grid">
         {schemes.map((def, i) => {
-          const href = photoSrc(def.accessUrl || def.url);
+          const href = photoSrc(def.accessUrl);
           if (!href) return null;
           if (isPdfScheme(def)) {
             return (
@@ -422,7 +422,7 @@ export function ClientRackImagesViewer({ images = [] }) {
       <div className="client-schemes-viewer__grid">
         {group.images.map((image, index) => (
           <button key={image.id} type="button" className="client-scheme-view-btn" onClick={() => setViewer({ schemes: group.images, activeIndex: index })}>
-            <AuthMediaImg src={photoSrc(image.accessUrl || image.url)} alt="" />
+            <AuthMediaImg src={photoSrc(image.accessUrl)} alt="" />
             <span>{image.title}</span>
           </button>
         ))}
