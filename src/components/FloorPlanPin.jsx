@@ -77,6 +77,7 @@ export default function FloorPlanPin({
       onClose={() => setViewerOpen(false)}
       schemes={multi ? schemes : null}
       activeIndex={activeIndex}
+      allowAuthenticatedLegacyUrl
       onActiveIndexChange={(next) => {
         const i = typeof next === "function" ? next(activeIndex) : next;
         const s = schemes[i];

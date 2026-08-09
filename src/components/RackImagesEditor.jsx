@@ -66,7 +66,7 @@ export default function RackImagesEditor({ rackId, images, onChange, onConfirmRe
         <input type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml" hidden disabled={uploading} onChange={(e) => { upload(e.target.files?.[0]); e.target.value = ""; }} />
       </label>
       {viewerIndex != null && list[viewerIndex] && (
-        <FloorPlanViewer schemes={list} activeIndex={viewerIndex} onActiveIndexChange={setViewerIndex} open onClose={() => setViewerIndex(null)} title="Дополнительное изображение" />
+        <FloorPlanViewer schemes={list} activeIndex={viewerIndex} onActiveIndexChange={setViewerIndex} open onClose={() => setViewerIndex(null)} title="Дополнительное изображение" allowAuthenticatedLegacyUrl />
       )}
     </section>
   );

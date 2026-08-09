@@ -253,6 +253,7 @@ export default function FloorPlanField({
           title={title}
           open={viewerOpen}
           onClose={() => setViewerOpen(false)}
+          allowAuthenticatedLegacyUrl
         />
       )}
     </div>

@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { t } from "../../shared/clientI18n.js";
 import { api, photoSrc } from "../lib/api.js";
+import { resolveFloorPlanImageSource } from "../lib/floorPlanImageSource.js";
 import AuthMediaImg from "./AuthMediaImg.jsx";
 import FloorPlanViewer from "./FloorPlanViewer.jsx";
 import { useClipboardImagePaste } from "../lib/useClipboardImagePaste.js";
@@ -330,6 +331,7 @@ export default function ClientSchemesEditor({
           }}
           open
           onClose={() => setViewer(null)}
+          allowAuthenticatedLegacyUrl
         />
       )}
     </div>
@@ -346,7 +348,10 @@ export function ClientSchemesViewer({ manualParams, images, language = "ru" }) {
 
   if (!schemes.length) return null;
 
-  const imageSchemes = schemes.filter((s) => !isPdfScheme(s));
+  const imageSchemes = schemes.filter((s) => {
+    const source = resolveFloorPlanImageSource(s);
+    return !isPdfScheme(s.mimeType, source);
+  });
 
   return (
     <div className="client-schemes-viewer card" style={{ padding: 16, marginBottom: 16 }}>
@@ -356,9 +361,25 @@ export function ClientSchemesViewer({ manualParams, images, language = "ru" }) {
       </p>
       <div className="client-schemes-viewer__grid">
         {schemes.map((def, i) => {
-          const href = photoSrc(def.accessUrl);
-          if (!href) return null;
-          if (isPdfScheme(def)) {
+          const source = resolveFloorPlanImageSource(def);
+          const href = photoSrc(source);
+          if (!href) {
+            return (
+              <button
+                key={def.id || def.key || i}
+                type="button"
+                className="client-scheme-view-btn"
+                onClick={() => {
+                  const idx = imageSchemes.findIndex((s) => (s.id || s.key) === (def.id || def.key));
+                  if (idx >= 0) setViewer({ schemes: imageSchemes, activeIndex: idx });
+                }}
+              >
+                <span className="client-scheme-view-btn__placeholder" role="status">Изображение недоступно</span>
+                <span>{def.title || def.label}</span>
+              </button>
+            );
+          }
+          if (isPdfScheme(def.mimeType, source)) {
             return (
               <a
                 key={def.id || def.key}
@@ -420,12 +441,19 @@ export function ClientRackImagesViewer({ images = [] }) {
       <strong style={{ fontSize: 14 }}>{group.title}</strong>
       <h3 style={{ fontSize: 14, margin: "8px 0 12px" }}>Дополнительные схемы и изображения</h3>
       <div className="client-schemes-viewer__grid">
-        {group.images.map((image, index) => (
-          <button key={image.id} type="button" className="client-scheme-view-btn" onClick={() => setViewer({ schemes: group.images, activeIndex: index })}>
-            <AuthMediaImg src={photoSrc(image.accessUrl)} alt="" />
-            <span>{image.title}</span>
-          </button>
-        ))}
+        {group.images.map((image, index) => {
+          const href = photoSrc(resolveFloorPlanImageSource(image));
+          return (
+            <button key={image.id} type="button" className="client-scheme-view-btn" onClick={() => setViewer({ schemes: group.images, activeIndex: index })}>
+              {href ? (
+                <AuthMediaImg src={href} alt="" />
+              ) : (
+                <span className="client-scheme-view-btn__placeholder" role="status">Изображение недоступно</span>
+              )}
+              <span>{image.title}</span>
+            </button>
+          );
+        })}
       </div>
       {viewer && viewer.schemes.some((image) => image.rackId === rackId) && (
         <FloorPlanViewer schemes={viewer.schemes} activeIndex={viewer.activeIndex} onActiveIndexChange={(next) => setViewer((v) => ({ ...v, activeIndex: typeof next === "function" ? next(v.activeIndex) : next }))} open onClose={() => setViewer(null)} />
