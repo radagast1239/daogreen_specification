@@ -492,6 +492,7 @@ function mergePreservedEntry(map, key, item) {
   if (!key) return;
   const status = normalizePurchaseStatus(item);
   const next = {
+    id: item.id,
     status,
     purchaseStatus: status,
     actualPrice: item.actualPrice,
@@ -511,10 +512,62 @@ function mergePreservedEntry(map, key, item) {
   }
 }
 
-function frameBomItemId({ drawingId, moduleRackKey, bomKey }) {
-  const scope = String(drawingId || "unsaved").replace(/[^a-zA-Z0-9:_-]/g, "_");
+export function frameBomItemId({ projectId, moduleRackKey, bomKey }) {
+  const project = String(projectId || "unsaved_project").replace(/[^a-zA-Z0-9:_-]/g, "_");
   const rack = String(moduleRackKey || "").replace(/[^a-zA-Z0-9:_-]/g, "_");
-  return `it_fbom_${scope}_${rack}_${bomKey}`;
+  const bom = String(bomKey || "");
+  return `it_fbom_${project}_${rack}_${bom}`;
+}
+
+/**
+ * Rebind a cloned Frame BOM row to the clone's ownership namespace.
+ * Project duplicate does not clone frame_drawings/PDF assets, therefore mutable
+ * drawing lineage is cleared instead of leaving a reference to the source project.
+ * Rack/bom logical identity is preserved and becomes project-scoped through the ID.
+ */
+export function rebindFrameBomProjectItemForClone(item, { projectId } = {}) {
+  if (!isFrameBomLine(item)) return item;
+  const cloneProjectId = String(projectId || "").trim();
+  if (!cloneProjectId) return item;
+
+  const sourceObjects = parseSourceObjectIds(item.sourceObjectIds ?? item.source_object_ids);
+  const moduleRackKey = resolveFrameBomItemModuleRackKey(item);
+  const bomKey = resolveFrameBomItemBomKey(item);
+  const stellageId = String(sourceObjects.stellageId || sourceObjects.stellage_id || "").trim();
+  const sourceKey = moduleRackKey && bomKey
+    ? `frame_bom:unsaved:${moduleRackKey}:${bomKey}`
+    : "";
+  const rebound = {
+    ...item,
+    id: moduleRackKey && bomKey
+      ? frameBomItemId({
+        projectId: cloneProjectId,
+        moduleRackKey,
+        bomKey,
+      })
+      : item.id,
+    sourceKey,
+    moduleRackKey,
+    bomKey,
+    frameDrawingId: "",
+    drawingId: "",
+    sourceObjectIds: {
+      frameDrawingId: "",
+      drawingId: "",
+      moduleRackKey,
+      stellageId,
+      bomKey,
+      projectId: cloneProjectId,
+    },
+  };
+  delete rebound.source_key;
+  delete rebound.source_object_ids;
+  delete rebound.module_rack_key;
+  delete rebound.drawing_id;
+  delete rebound.sourceProjectId;
+  delete rebound.source_project_id;
+  delete rebound.project_id;
+  return rebound;
 }
 
 function resolvePipeCutsForDraft(draft) {
@@ -697,7 +750,7 @@ export function frameBomDraftToProjectItem(draft, options, rackPrefix, sortOrder
 
   return {
     id: frameBomItemId({
-      drawingId: options.drawingId,
+      projectId: options.projectId,
       moduleRackKey: options.moduleRackKey,
       bomKey,
     }),
@@ -932,10 +985,14 @@ export function mergeFrameBomIntoProjectItems(existingItems, purchaseDraft, opti
 
     const item = frameBomDraftToProjectItem(enrichedLine, options, sourceRackPrefix, sortOrder);
     const bomKey = String(line.key || line.materialId || "").trim();
+    const exactPreserved = preservedByBomKey.get(bomKey);
     const preserved =
-      preservedByBomKey.get(bomKey)
+      exactPreserved
       || preservedByMaterialId.get(String(line.materialId || "").trim());
     if (preserved) {
+      // Existing rows passed here are already scoped to this project. Retain
+      // their global PK so legacy projects are not silently migrated on refresh.
+      if (exactPreserved?.id) item.id = exactPreserved.id;
       item.status = preserved.status;
       item.purchaseStatus = preserved.purchaseStatus;
       if (preserved.actualPrice != null) item.actualPrice = preserved.actualPrice;
@@ -974,6 +1031,8 @@ export function mergeFrameBomIntoProjectItems(existingItems, purchaseDraft, opti
       preservedByBomKey.get(bomKey)
       || preservedByMaterialId.get(String(item.materialId || "").trim());
     if (!preserved) continue;
+    const exactPreserved = preservedByBomKey.get(bomKey);
+    if (exactPreserved?.id) item.id = exactPreserved.id;
     item.status = preserved.status;
     item.purchaseStatus = preserved.purchaseStatus;
     if (preserved.actualPrice != null) item.actualPrice = preserved.actualPrice;

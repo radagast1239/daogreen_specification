@@ -487,7 +487,7 @@ function mergeCurrencyIntoManualParams(manualParams, currencyPersist) {
   return mp;
 }
 
-export function createProject(body) {
+export function createProject(body, { projectId = "" } = {}) {
   const materials = listMaterials();
   const modules = listModules();
   const selected = body.selectedModules || [];
@@ -503,7 +503,7 @@ export function createProject(body) {
   manualParams.clientLanguage = resolveClientLanguagePatch(body)
     ?? normalizeProjectClientLanguage(manualParams.clientLanguage);
 
-  const id = uid("p");
+  const id = String(projectId || "").trim() || uid("p");
   INSERT_PROJECT.run(projectInsertRow({
     ...body,
     id,
@@ -690,9 +690,11 @@ export function duplicateProject(id, body = {}) {
 
   const mode = body.mode === "copy_as_is" ? "copy_as_is" : "new_purchase";
   const meta = stripProjectForClone(src, { mode });
+  const cloneProjectId = uid("p");
   const { items, idMap } = cloneProjectItemsWithIdMap(src.items, {
     idGen: () => uid("it"),
     mode,
+    projectId: cloneProjectId,
   });
 
   // Copy currency + currencyMeta; allow body override via validated currency fields.
@@ -734,7 +736,7 @@ export function duplicateProject(id, body = {}) {
     })),
     manualParams: mergeCurrencyIntoManualParams(clonedMp, currencyPersist),
     rooms: remapRoomsSelectedItemIds(src.rooms, idMap),
-  });
+  }, { projectId: cloneProjectId });
 }
 
 function presetRowToObj(row) {

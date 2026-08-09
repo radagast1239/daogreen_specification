@@ -221,8 +221,9 @@ describe("mergeFrameBomIntoProjectItems", () => {
     expect(result.keptCount).toBe(1);
     expect(result.items).toHaveLength(3);
 
-    const oldIds = existing.filter((i) => i.source === "frame_bom").map((i) => i.id);
-    expect(result.items.some((i) => oldIds.includes(i.id))).toBe(false);
+    const oldIds = existing.filter((i) => i.source === "frame_bom").map((i) => i.id).sort();
+    expect(result.items.filter((i) => i.source === "frame_bom").map((i) => i.id).sort())
+      .toEqual(oldIds);
 
     const tube = result.items.find((i) => i.materialId === "m036");
     expect(tube.qty).toBe(90);
@@ -362,7 +363,7 @@ describe("mergeFrameBomIntoProjectItems", () => {
     expect(result.removedCount).toBe(1);
   });
 
-  it("same rack new drawingId removes old BOM and adds new", () => {
+  it("same rack new drawingId updates lineage while retaining logical item identity", () => {
     const existing = [
       frameBomItem({
         sourceKey: "frame_bom:drawing_old:rack1:crab_g",
@@ -379,7 +380,7 @@ describe("mergeFrameBomIntoProjectItems", () => {
     expect(result.items.filter((i) => i.source === "frame_bom")).toHaveLength(1);
     expect(result.items[0].sourceKey).toBe("frame_bom:drawing_new:rack1:crab_g");
     expect(result.items[0].qty).toBe(8);
-    expect(result.items.some((i) => i.id === existing[0].id)).toBe(false);
+    expect(result.items.some((i) => i.id === existing[0].id)).toBe(true);
   });
 
   it("different rack BOM is not removed when merging another rack", () => {
@@ -463,7 +464,7 @@ describe("mergeFrameBomIntoProjectItems", () => {
       { ...baseOpts, moduleRackKey: "mod1:st1", drawingId: "d2" },
     );
     expect(result.removedCount).toBe(1);
-    expect(result.items.some((i) => i.id === "snake_fb")).toBe(false);
+    expect(result.items.some((i) => i.id === "snake_fb")).toBe(true);
     expect(result.items.find((i) => i.source === "frame_bom")?.qty).toBe(9);
   });
 

@@ -208,7 +208,7 @@ describe("buildFrameBomProjectMerge", () => {
     expect(mergeResult.addedCount).toBe(2);
     expect(mergeResult.keptCount).toBe(1);
     expect(mergeResult.items.some((i) => i.id === "keep")).toBe(true);
-    expect(mergeResult.items.some((i) => i.id === "old")).toBe(false);
+    expect(mergeResult.items.some((i) => i.id === "old")).toBe(true);
     expect(mergeResult.sourceRackPrefix).toBe("frame_bom:d1:rack1");
     const tube = mergeResult.items.find((i) => i.materialId === "m036");
     expect(tube.price).toBe(100);
@@ -222,7 +222,7 @@ describe("buildFrameBomProjectMerge", () => {
     ).toThrow(/BOM не добавлен/);
   });
 
-  it("second save with new drawingId replaces rack BOM without duplicates", () => {
+  it("second save with new drawingId updates rack BOM without changing logical item identity", () => {
     const project = {
       items: [
         { id: "keep", source: "manual", materialId: "m999", qty: 1 },
@@ -247,7 +247,7 @@ describe("buildFrameBomProjectMerge", () => {
     expect(bomLines).toHaveLength(1);
     expect(bomLines[0].qty).toBe(70);
     expect(bomLines[0].sourceKey).toContain("drawing_v2");
-    expect(patchV2.items.some((i) => i.id === "old_bom")).toBe(false);
+    expect(patchV2.items.some((i) => i.id === "old_bom")).toBe(true);
     expect(patchV2.items.some((i) => i.id === "keep")).toBe(true);
   });
 });

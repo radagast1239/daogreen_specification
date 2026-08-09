@@ -1,5 +1,7 @@
 /** Клонирование позиций проекта — снимок без связи с источником */
 
+import { rebindFrameBomProjectItemForClone } from "./frameBomProjectItems.js";
+
 const CLIENT_PURCHASE_FIELDS_RESET = {
   status: "not_bought",
   actualPrice: null,
@@ -15,28 +17,31 @@ const STRIP_ON_CLONE = new Set([
   "updatedAt",
 ]);
 
-export function cloneProjectItem(it, { newId, mode = "new_purchase" } = {}) {
+export function cloneProjectItem(it, { newId, mode = "new_purchase", projectId = "" } = {}) {
   const base = { ...it };
   for (const k of STRIP_ON_CLONE) delete base[k];
   if (newId) base.id = newId;
   if (mode === "new_purchase") {
     Object.assign(base, CLIENT_PURCHASE_FIELDS_RESET);
   }
-  return base;
+  return projectId
+    ? rebindFrameBomProjectItemForClone(base, { projectId })
+    : base;
 }
 
-export function cloneProjectItems(items, { idGen, mode = "new_purchase" } = {}) {
-  return cloneProjectItemsWithIdMap(items, { idGen, mode }).items;
+export function cloneProjectItems(items, { idGen, mode = "new_purchase", projectId = "" } = {}) {
+  return cloneProjectItemsWithIdMap(items, { idGen, mode, projectId }).items;
 }
 
 /** Клон позиций + карта старый id → новый id (для rooms.selectedItemId и т.п.) */
-export function cloneProjectItemsWithIdMap(items, { idGen, mode = "new_purchase" } = {}) {
+export function cloneProjectItemsWithIdMap(items, { idGen, mode = "new_purchase", projectId = "" } = {}) {
   const idMap = new Map();
   const cloned = (items || []).map((it, idx) => {
     const oldId = it?.id;
     const newId = idGen ? idGen(it, idx) : undefined;
-    if (oldId && newId) idMap.set(oldId, newId);
-    return cloneProjectItem(it, { newId, mode });
+    const clone = cloneProjectItem(it, { newId, mode, projectId });
+    if (oldId && clone?.id) idMap.set(oldId, clone.id);
+    return clone;
   });
   return { items: cloned, idMap };
 }
