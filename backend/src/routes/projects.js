@@ -623,7 +623,11 @@ export function updateProject(id, patch) {
       const pub = publishReleaseIfNeeded(id, merged, safePatch.status, assets);
       if (pub.publishedRelease) {
         manualParams = { ...manualParams, publishedRelease: pub.publishedRelease };
-        merged = { ...merged, manualParams };
+        merged = {
+          ...merged,
+          manualParams,
+          ...(pub.version ? { version: pub.version.versionNumber } : {}),
+        };
       }
     }
 
@@ -885,7 +889,6 @@ export function approveAll(id) {
 function createVersionRecord(projectId, project, {
   force = false,
   createdBy = "admin",
-  snapshotPayload = null,
   releaseComment = null,
   assetScope = null,
 } = {}) {
@@ -893,7 +896,7 @@ function createVersionRecord(projectId, project, {
     const ownScope = beginPublicationAssetScope();
     try {
       const result = createVersionRecord(projectId, project, {
-        force, createdBy, snapshotPayload, releaseComment, assetScope: ownScope,
+        force, createdBy, releaseComment, assetScope: ownScope,
       });
       ownScope.commit();
       return result;
@@ -914,6 +917,16 @@ function createVersionRecord(projectId, project, {
       throw err;
     }
   }
+
+  // spec_versions is the authority for publication numbering. Allocate once,
+  // before freezing any metadata, and carry this exact value through every
+  // representation of the new release.
+  const prev = db
+    .prepare("SELECT * FROM spec_versions WHERE project_id = ? ORDER BY version_number DESC LIMIT 1")
+    .get(projectId);
+  const nextVersionNumber = prev ? Number(prev.version_number) + 1 : 1;
+  publicationCheckpoint("after_version_number_allocated");
+
   const versionId = uid("v");
   // Freeze current stellage names into frame_drawings before building the release snapshot.
   syncFrameDrawingTitlesFromStellageConfigs(projectId);
@@ -926,12 +939,12 @@ function createVersionRecord(projectId, project, {
   });
   publicationCheckpoint("after_documents_pinned");
   // Hash/read assets before the version-row write.
-  const payload = prepareReleaseSnapshotPayload(project, { documentManifest });
+  const payload = prepareReleaseSnapshotPayload(project, {
+    documentManifest,
+    projectMeta: { versionNumber: nextVersionNumber },
+  });
   const snapshotJson = JSON.stringify(payload);
 
-  const prev = db
-    .prepare("SELECT * FROM spec_versions WHERE project_id = ? ORDER BY version_number DESC LIMIT 1")
-    .get(projectId);
   const prevItems = prev ? releaseSnapshotItemsFromRow(prev) : [];
   const itemSummary = compareVersions(prevItems, project.items || []);
   let autoSummaryText;
@@ -995,8 +1008,6 @@ function createVersionRecord(projectId, project, {
     coolingChanged,
     farmPowerChanged,
   };
-  const versionNumber = prev ? Number(prev.version_number) + 1 : 1;
-
   publicationCheckpoint("before_version_insert");
   db.prepare(`
     INSERT INTO spec_versions (id, project_id, version_number, created_by, summary, snapshot, release_comment)
@@ -1004,7 +1015,7 @@ function createVersionRecord(projectId, project, {
   `).run(
     versionId,
     projectId,
-    versionNumber,
+    nextVersionNumber,
     createdBy,
     JSON.stringify(summary),
     snapshotJson,
@@ -1013,14 +1024,14 @@ function createVersionRecord(projectId, project, {
 
   publicationCheckpoint("after_version_insert");
   db.prepare("UPDATE projects SET version = ?, updated_at = datetime('now') WHERE id = ?").run(
-    versionNumber,
+    nextVersionNumber,
     projectId,
   );
 
   return {
     id: versionId,
     projectId,
-    versionNumber,
+    versionNumber: nextVersionNumber,
     summary,
     summaryText: autoSummaryText,
     releaseComment: comment,
@@ -1080,14 +1091,12 @@ export function createVersion(id, createdBy = "admin", {
 } = {}) {
   const p = loadProject(id);
   if (!p) return null;
-  // Prepare snapshot (may throw PUBLISH_ASSET_MISSING) before mutating DB / revision.
   // Do not open a nested transaction here — callers (mutateWithRevision, updateProject,
   // backfill) already wrap writes. Opening BEGIN inside an active txn fails on node:sqlite.
   // Normalize comment early so validation errors happen before snapshot work when possible.
   normalizeReleaseComment(releaseComment);
-  const snapshotPayload = prepareReleaseSnapshotPayload(p);
   const version = createVersionRecord(id, p, {
-    force, createdBy, snapshotPayload, releaseComment, assetScope,
+    force, createdBy, releaseComment, assetScope,
   });
   const publishedRelease = buildPublishedReleaseMeta(version, p.status);
   persistPublishedRelease(id, publishedRelease);

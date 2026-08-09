@@ -14,7 +14,8 @@ describe("production reconcile gate (7593942 vs d1be671)", () => {
 
   it("keeps first published release version numbering fix", () => {
     const src = readFileSync("backend/src/routes/projects.js", "utf8");
-    expect(src).toMatch(/versionNumber = prev \? Number\(prev\.version_number\) \+ 1 : 1/);
+    expect(src).toMatch(/nextVersionNumber = prev \? Number\(prev\.version_number\) \+ 1 : 1/);
+    expect(src).toContain("projectMeta: { versionNumber: nextVersionNumber }");
   });
 
   it("keeps frame drawing client documents with drawing metadata", () => {

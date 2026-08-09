@@ -278,6 +278,20 @@ describe("published release snapshot", () => {
     expect(releaseSnapshotItems(old.snapshot)[0].qty).toBe(1);
     const current = loadVersionRow("p1", v2.id);
     expect(releaseSnapshotItems(current.snapshot)[0].qty).toBe(5);
+
+    const currentSnapshot = parseReleaseSnapshot(JSON.parse(current.snapshot));
+    const clientProject = buildClientProjectFromRelease(
+      loadProject("p1"),
+      currentSnapshot,
+      { overlayLive: false },
+    );
+    expect({
+      project: loadProject("p1").version,
+      pointer: loadProject("p1").manualParams.publishedRelease.versionNumber,
+      row: current.versionNumber,
+      snapshot: currentSnapshot.projectMeta.versionNumber,
+      client: clientProject.version,
+    }).toEqual({ project: 2, pointer: 2, row: 2, snapshot: 2, client: 2 });
   });
 
   it("ready_to_send → sent_to_client does not create duplicate snapshot when unchanged", () => {
