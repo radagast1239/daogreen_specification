@@ -29,7 +29,7 @@
     "react-dom": "^18.3.1",
     "react-router-dom": "^6.26.2",
     "three": "^0.185.1",
-    "xlsx": "^0.18.5"
+    "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
   },
   "devDependencies": {
     "@playwright/test": "^1.61.1",
