@@ -33,6 +33,31 @@ function cellStr(v) {
   return String(v).trim();
 }
 
+/** Сколько проблемных строк перечислять поимённо в ответе. */
+const REPORT_DETAIL_LIMIT = 50;
+/** Обрезка значения ячейки для отчёта — ответ не должен раздуваться. */
+const VALUE_PREVIEW_LIMIT = 40;
+
+function previewCellValue(v) {
+  const s = v instanceof Date ? v.toISOString() : String(v ?? "");
+  return s.length > VALUE_PREVIEW_LIMIT ? `${s.slice(0, VALUE_PREVIEW_LIMIT)}…` : s;
+}
+
+/**
+ * Числовая ячейка: число, "1234,56" и "00123" читаются; дата, текст и прочее
+ * помечаются как нечитаемые, а не превращаются молча в 0.
+ *
+ * @returns {{value:number, unreadable:boolean, raw:unknown}}
+ */
+function readNumericCell(row, colIndex) {
+  if (colIndex < 0) return { value: 0, unreadable: false, raw: "" };
+  const raw = row[colIndex];
+  if (raw == null || String(raw).trim() === "") return { value: 0, unreadable: false, raw };
+  const parsed = Number(String(raw).replace(",", "."));
+  if (!Number.isFinite(parsed)) return { value: 0, unreadable: true, raw };
+  return { value: parsed, unreadable: false, raw };
+}
+
 /**
  * @param {Buffer} buffer
  * @param {string} moduleName — имя модуля (лист или переданное)
@@ -44,6 +69,8 @@ export function parseExcelBuffer(buffer, moduleName = "Импорт") {
   // Строки, у которых есть данные, но нет наименования: раньше они молча
   // терялись, а ответ содержал errors: [] и вид полного успеха.
   const skippedRows = [];
+  // Ячейки, которые не удалось прочитать как число (дата/текст в колонке цены).
+  const invalidValues = [];
 
   for (const sheetName of wb.SheetNames) {
     const sheet = wb.Sheets[sheetName];
@@ -90,12 +117,26 @@ export function parseExcelBuffer(buffer, moduleName = "Импорт") {
       }
 
       const qty = ci.qty >= 0 ? Number(String(row[ci.qty]).replace(",", ".")) || 0 : 0;
+      const price = readNumericCell(row, ci.price);
+      if (price.unreadable) {
+        // Цена есть, но числом не является: ячейка-дата, «договорная», текст.
+        // Раньше такая строка импортировалась с ценой 0 и без единого признака
+        // проблемы — после обновления SheetJS дата-ячейка стала давать именно 0,
+        // что выглядит как настоящая цена. Отчёт обязателен.
+        invalidValues.push({
+          sheet: sheetName,
+          row: r + 1,
+          column: "price",
+          reason: "not_a_number",
+          value: previewCellValue(price.raw),
+        });
+      }
 
       results.push({
         id: uid("m"),
         name,
         unit: ci.unit >= 0 ? cellStr(row[ci.unit]) || "шт." : "шт.",
-        basePrice: ci.price >= 0 ? Number(String(row[ci.price]).replace(",", ".")) || 0 : 0,
+        basePrice: price.value,
         defaultQty: 0,
         module: mod,
         modules: mod ? [mod] : [],
@@ -130,11 +171,24 @@ export function parseExcelBuffer(buffer, moduleName = "Импорт") {
         `${skippedRows.length > 5 ? ", …" : ""})`,
     );
   }
+  if (invalidValues.length) {
+    errors.push(
+      `Строк с нечитаемой ценой: ${invalidValues.length} — импортированы с ценой 0` +
+        ` (${invalidValues.slice(0, 5).map((s) => `${s.sheet}:${s.row}`).join(", ")}` +
+        `${invalidValues.length > 5 ? ", …" : ""})`,
+    );
+  }
   return {
     materials: results,
     errors,
     count: results.length,
-    skippedRows,
+    // Списки обрезаются: счётчики точные, детализация ограничена, чтобы ответ
+    // не рос линейно с числом плохих строк.
+    skippedRows: skippedRows.slice(0, REPORT_DETAIL_LIMIT),
     skippedCount: skippedRows.length,
+    invalidValues: invalidValues.slice(0, REPORT_DETAIL_LIMIT),
+    invalidValueCount: invalidValues.length,
+    reportTruncated:
+      skippedRows.length > REPORT_DETAIL_LIMIT || invalidValues.length > REPORT_DETAIL_LIMIT,
   };
 }
