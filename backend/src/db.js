@@ -219,6 +219,20 @@ function migrateDb() {
       comment TEXT DEFAULT '',
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
+
+    -- Таблица создаётся ДО addCol-гвардов ниже: на новой БД схема должна быть
+    -- полной уже после первого старта (addCol молча пропускает несуществующую
+    -- таблицу). CREATE TABLE содержит актуальную схему, включая changed_by.
+    CREATE TABLE IF NOT EXISTS material_price_history (
+      id TEXT PRIMARY KEY,
+      material_id TEXT NOT NULL REFERENCES materials(id) ON DELETE CASCADE,
+      old_price REAL NOT NULL DEFAULT 0,
+      new_price REAL NOT NULL DEFAULT 0,
+      source TEXT DEFAULT 'manual',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      changed_by TEXT DEFAULT ''
+    );
+    CREATE INDEX IF NOT EXISTS idx_price_history_mat ON material_price_history(material_id);
   `);
 
   addCol("materials", "responsible", "TEXT DEFAULT 'general'");
@@ -302,18 +316,6 @@ function migrateDb() {
       WHERE included_in_project IS NULL
     `);
   }
-
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS material_price_history (
-      id TEXT PRIMARY KEY,
-      material_id TEXT NOT NULL REFERENCES materials(id) ON DELETE CASCADE,
-      old_price REAL NOT NULL DEFAULT 0,
-      new_price REAL NOT NULL DEFAULT 0,
-      source TEXT DEFAULT 'manual',
-      created_at TEXT NOT NULL DEFAULT (datetime('now'))
-    );
-    CREATE INDEX IF NOT EXISTS idx_price_history_mat ON material_price_history(material_id);
-  `);
 
   db.exec(`
     CREATE TABLE IF NOT EXISTS settings (
