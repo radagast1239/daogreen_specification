@@ -41,6 +41,9 @@ export function parseExcelBuffer(buffer, moduleName = "Импорт") {
   const wb = XLSX.read(buffer, { type: "buffer", cellStyles: true });
   const results = [];
   const errors = [];
+  // Строки, у которых есть данные, но нет наименования: раньше они молча
+  // терялись, а ответ содержал errors: [] и вид полного успеха.
+  const skippedRows = [];
 
   for (const sheetName of wb.SheetNames) {
     const sheet = wb.Sheets[sheetName];
@@ -78,7 +81,13 @@ export function parseExcelBuffer(buffer, moduleName = "Импорт") {
     for (let r = headerIdx + 1; r < rows.length; r++) {
       const row = rows[r];
       const name = cellStr(row[ci.name]);
-      if (!name) continue;
+      if (!name) {
+        // Полностью пустая строка — обычный разделитель, это не потеря данных.
+        if (row.some((cell) => cellStr(cell) !== "")) {
+          skippedRows.push({ sheet: sheetName, row: r + 1, reason: "no_name" });
+        }
+        continue;
+      }
 
       const qty = ci.qty >= 0 ? Number(String(row[ci.qty]).replace(",", ".")) || 0 : 0;
 
@@ -114,5 +123,18 @@ export function parseExcelBuffer(buffer, moduleName = "Импорт") {
     }
   }
 
-  return { materials: results, errors, count: results.length };
+  if (skippedRows.length) {
+    errors.push(
+      `Пропущено строк без наименования: ${skippedRows.length}` +
+        ` (${skippedRows.slice(0, 5).map((s) => `${s.sheet}:${s.row}`).join(", ")}` +
+        `${skippedRows.length > 5 ? ", …" : ""})`,
+    );
+  }
+  return {
+    materials: results,
+    errors,
+    count: results.length,
+    skippedRows,
+    skippedCount: skippedRows.length,
+  };
 }
