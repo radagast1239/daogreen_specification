@@ -30,7 +30,15 @@ import {
   assertValidImageUpload,
   UploadValidationError,
 } from "../services/uploadValidation.js";
-import { multerFileFilter } from "../services/uploadFilter.js";
+import { multerFileFilter, multerSpreadsheetFilter } from "../services/uploadFilter.js";
+import {
+  SPREADSHEET_LIMITS,
+  SpreadsheetUploadError,
+  assertImportRowLimit,
+  assertValidSpreadsheetUpload,
+  IMPORT_FILE_TOO_LARGE,
+  IMPORT_PARSE_FAILED,
+} from "../services/spreadsheetUploadValidation.js";
 import { sendSafeUploadFile } from "../services/secureFileServe.js";
 import {
   getMaterialTranslation,
@@ -65,6 +73,73 @@ const memUploadDocs = multer({
   limits: { fileSize: 25 * 1024 * 1024 },
   fileFilter: multerFileFilter({ allowDocs: true }),
 });
+
+/**
+ * Отдельный upload для Excel-импорта: только .xlsx/.xls, собственный лимит.
+ * Не переиспользует memUpload/memUploadDocs, чтобы не менять поведение
+ * фото- и документных загрузок.
+ */
+const spreadsheetUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: SPREADSHEET_LIMITS.maxUploadBytes },
+  fileFilter: multerSpreadsheetFilter(),
+});
+
+/** Ответ об ошибке импорта: стабильный код клиенту, детали — только в лог. */
+function sendImportError(res, e, context) {
+  if (e instanceof SpreadsheetUploadError) {
+    if (e.detail) console.warn(`[import] ${context} ${e.code}: ${e.detail}`);
+    return res.status(e.status || 400).json({ error: e.message, code: e.code });
+  }
+  return null;
+}
+
+/**
+ * Парсер вызывается только после проверки контейнера. Его собственные ошибки
+ * наружу не отдаются: клиент получает стабильный код, текст — в лог.
+ */
+function parseSpreadsheetOrFail(buffer, moduleName) {
+  try {
+    return parseExcelBuffer(buffer, moduleName);
+  } catch (e) {
+    throw new SpreadsheetUploadError(
+      IMPORT_PARSE_FAILED,
+      "Не удалось прочитать книгу Excel.",
+      400,
+      String(e?.message || e),
+    );
+  }
+}
+
+/**
+ * Оборачивает multer, чтобы его ошибки не превращались в 500:
+ * превышение лимита → 413, отклонённый тип → 415.
+ */
+function spreadsheetUploadSingle(field) {
+  const mw = spreadsheetUpload.single(field);
+  return (req, res, next) => {
+    mw(req, res, (err) => {
+      if (!err) return next();
+      if (err instanceof SpreadsheetUploadError) {
+        return sendImportError(res, err, "filter");
+      }
+      if (err?.code === "LIMIT_FILE_SIZE") {
+        console.warn(`[import] upload rejected: LIMIT_FILE_SIZE`);
+        return res.status(413).json({
+          error: `Файл слишком большой. Максимум ${Math.floor(
+            SPREADSHEET_LIMITS.maxUploadBytes / (1024 * 1024)
+          )} МБ.`,
+          code: IMPORT_FILE_TOO_LARGE,
+        });
+      }
+      console.warn(`[import] upload rejected: ${err?.code || err?.message}`);
+      return res.status(400).json({
+        error: "Не удалось принять файл.",
+        code: "IMPORT_UPLOAD_REJECTED",
+      });
+    });
+  };
+}
 
 const router = Router();
 
@@ -163,7 +238,7 @@ router.delete("/:id", (req, res) => {
   }
 });
 
-router.post("/import/excel", memUploadDocs.single("file"), async (req, res) => {
+router.post("/import/excel", spreadsheetUploadSingle("file"), async (req, res) => {
   if (!req.file) return res.status(400).json({ error: "No file" });
   const moduleName = req.body.module || "Импорт";
   const mode = req.body.mode || "merge";
@@ -171,9 +246,13 @@ router.post("/import/excel", memUploadDocs.single("file"), async (req, res) => {
   try {
     // Fail closed before parsing / photo side effects when replace is requested.
     assertReplaceAllowed(mode);
-    const result = parseExcelBuffer(req.file.buffer, moduleName);
+    // Содержимое проверяется ДО парсера: SheetJS иначе молча разберёт HTML/CSV.
+    const upload = assertValidSpreadsheetUpload(req.file);
+    const result = parseSpreadsheetOrFail(req.file.buffer, moduleName);
+    // Лимит строк — до любой записи в БД, чтобы не было частичного импорта.
+    assertImportRowLimit(result.materials.length);
     let photosLinked = 0;
-    if (withPhotos) {
+    if (withPhotos && upload.ext === ".xlsx") {
       const wb = XLSX.read(req.file.buffer, { type: "buffer" });
       const images = await extractExcelImages(req.file.buffer, wb.SheetNames);
       photosLinked = await attachImagesToMaterials(result.materials, images, uploadDir);
@@ -181,14 +260,18 @@ router.post("/import/excel", memUploadDocs.single("file"), async (req, res) => {
     const count = bulkUpsertMaterials(result.materials, mode);
     res.json({ ...result, imported: count, photosLinked });
   } catch (e) {
+    if (sendImportError(res, e, "import/excel")) return;
     if (sendMaterialCatalogError(res, e)) return;
     res.status(400).json({ error: e.message });
   }
 });
 
-router.post("/import/excel-photos", memUpload.single("file"), async (req, res) => {
+router.post("/import/excel-photos", spreadsheetUploadSingle("file"), async (req, res) => {
   if (!req.file) return res.status(400).json({ error: "No file" });
   try {
+    // Тот же контракт, что и у /import/excel: раньше этот роут использовал
+    // image-only фильтр и отклонял корректно помеченный .xlsx.
+    assertValidSpreadsheetUpload(req.file);
     const moduleName = req.body.module || undefined;
     const materials = listMaterials();
     const result = await importPhotosFromExcelBuffer(
@@ -201,7 +284,9 @@ router.post("/import/excel-photos", memUpload.single("file"), async (req, res) =
     );
     res.json(result);
   } catch (e) {
-    res.status(400).json({ error: e.message });
+    if (sendImportError(res, e, "import/excel-photos")) return;
+    console.warn(`[import] import/excel-photos failed: ${e?.message}`);
+    res.status(400).json({ error: "Не удалось прочитать книгу Excel.", code: IMPORT_PARSE_FAILED });
   }
 });
 

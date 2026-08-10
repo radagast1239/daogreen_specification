@@ -3,6 +3,7 @@ import {
   UPLOAD_SVG_FORBIDDEN,
   looksLikeSvg,
 } from "./uploadValidation.js";
+import { validateSpreadsheetUploadMetadata } from "./spreadsheetUploadValidation.js";
 
 const IMAGE_EXT = new Set([".jpg", ".jpeg", ".png", ".webp"]);
 const DOC_EXT = new Set([".pdf", ".xlsx", ".xls", ".csv"]);
@@ -54,6 +55,29 @@ export function isAllowedUpload(file, { allowDocs = false, pdfOnly = false, sche
   if (IMAGE_EXT.has(ext) || IMAGE_MIME.test(mime)) return true;
   if (allowDocs && (DOC_EXT.has(ext) || DOC_MIME.test(mime))) return true;
   return false;
+}
+
+/**
+ * Фильтр ТОЛЬКО для Excel-импорта: строгое совпадение расширения и MIME
+ * (.xlsx / .xls). Отдельный от multerFileFilter, чтобы не менять поведение
+ * загрузки изображений, PDF и документов проекта.
+ *
+ * На этом этапе доступны лишь метаданные — содержимое проверяется после
+ * буферизации через assertValidSpreadsheetUpload.
+ */
+export function multerSpreadsheetFilter() {
+  return (_req, file, cb) => {
+    try {
+      validateSpreadsheetUploadMetadata({
+        originalname: file?.originalname,
+        mimetype: file?.mimetype,
+        size: 0,
+      });
+      cb(null, true);
+    } catch (err) {
+      cb(err);
+    }
+  };
 }
 
 export function multerFileFilter(options = {}) {

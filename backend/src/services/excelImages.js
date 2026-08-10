@@ -5,6 +5,16 @@ import XLSX from "xlsx";
 import { parseExcelBuffer } from "./excelImport.js";
 import { materialInModule } from "../../../shared/materialModules.js";
 import { localUploadDir, saveFile, storageDriver } from "../storage/index.js";
+import {
+  MEDIA_ENTRY,
+  SPREADSHEET_LIMITS,
+  SpreadsheetUploadError,
+  IMPORT_CONTAINER_INVALID,
+  IMPORT_CONTAINER_TOO_LARGE,
+  IMPORT_TOO_MANY_ENTRIES,
+  isUnsafeZipEntryName,
+  readZipCentralDirectory,
+} from "./spreadsheetUploadValidation.js";
 
 const IMAGE_EXT = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp", ".emf", ".wmf"]);
 
@@ -33,14 +43,72 @@ function parseRels(xml) {
   return map;
 }
 
-export async function extractExcelImages(buffer, sheetNames = []) {
+export async function extractExcelImages(buffer, sheetNames = [], limits = SPREADSHEET_LIMITS) {
+  // Бюджет считается по центральному каталогу ДО распаковки: zip-бомба
+  // отклоняется по метаданным и никогда не материализуется в памяти.
+  const declared = new Map();
+  let declaredTotal = 0;
+  let declaredCount = 0;
+  for (const entry of readZipCentralDirectory(buffer, limits).entries) {
+    if (!MEDIA_ENTRY.test(entry.name) || entry.name.endsWith("/")) continue;
+    if (isUnsafeZipEntryName(entry.name)) {
+      throw new SpreadsheetUploadError(
+        IMPORT_CONTAINER_INVALID,
+        "Файл повреждён или не является книгой Excel (.xlsx).",
+        400,
+        "unsafe media entry name",
+      );
+    }
+    const ext = entry.name.slice(entry.name.lastIndexOf(".")).toLowerCase();
+    if (!IMAGE_EXT.has(ext)) continue;
+    if (entry.uncompressedSize > limits.maxMediaEntryUncompressed) {
+      throw new SpreadsheetUploadError(
+        IMPORT_CONTAINER_TOO_LARGE,
+        "Изображение внутри файла слишком большое.",
+        400,
+        `entry=${entry.name} uncompressed=${entry.uncompressedSize}`,
+      );
+    }
+    declaredCount += 1;
+    declaredTotal += entry.uncompressedSize;
+    if (declaredCount > limits.maxMediaEntries) {
+      throw new SpreadsheetUploadError(
+        IMPORT_TOO_MANY_ENTRIES,
+        "Слишком много изображений внутри файла.",
+        400,
+        `mediaEntries>${limits.maxMediaEntries}`,
+      );
+    }
+    if (declaredTotal > limits.maxMediaTotalUncompressed) {
+      throw new SpreadsheetUploadError(
+        IMPORT_CONTAINER_TOO_LARGE,
+        "Изображения внутри файла занимают слишком много места.",
+        400,
+        `mediaTotal=${declaredTotal}`,
+      );
+    }
+    declared.set(entry.name, entry.uncompressedSize);
+  }
+  if (!declared.size) return [];
+
   const zip = await JSZip.loadAsync(buffer);
   const media = new Map();
+  let extracted = 0;
   for (const [p, entry] of Object.entries(zip.files)) {
-    if (!p.startsWith("xl/media/") || entry.dir) continue;
+    if (entry.dir || !declared.has(p)) continue;
     const ext = p.slice(p.lastIndexOf(".")).toLowerCase();
-    if (!IMAGE_EXT.has(ext)) continue;
-    media.set(p, { buffer: await entry.async("nodebuffer"), ext });
+    const bytes = await entry.async("nodebuffer");
+    // Фактический размер может расходиться с заявленным — держим общий бюджет.
+    extracted += bytes.length;
+    if (bytes.length > limits.maxMediaEntryUncompressed || extracted > limits.maxMediaTotalUncompressed) {
+      throw new SpreadsheetUploadError(
+        IMPORT_CONTAINER_TOO_LARGE,
+        "Изображения внутри файла занимают слишком много места.",
+        400,
+        `actualMediaBytes=${extracted}`,
+      );
+    }
+    media.set(p, { buffer: bytes, ext });
   }
   if (!media.size) return [];
 
