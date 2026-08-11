@@ -150,6 +150,14 @@ const DICTIONARY = Object.freeze({
     "client.unit.l": "л",
     "client.unit.set": "комплект",
     "client.unit.service": "услуга",
+    // Каждое написание единицы, реально встречающееся в каталоге, получает свой
+    // ключ: русское значение обязано совпадать с сохранённой строкой байт в байт,
+    // иначе RU-документы существующих проектов изменятся.
+    "client.unit.lm": "м.п.",
+    "client.unit.lmNoDot": "м.п",
+    "client.unit.setShort": "компл.",
+    "client.unit.pack": "упаковка",
+    "client.unit.packShort": "уп.",
 
     "client.price.tbd": "цена уточняется",
     "client.price.missing": "Без цены",
@@ -777,6 +785,13 @@ const DICTIONARY = Object.freeze({
     "client.unit.l": "L",
     "client.unit.set": "set",
     "client.unit.service": "service",
+    // Обозначения взяты из уже согласованных переводчиками значений
+    // material_translations.unit: м.п.→lm, компл./комплект→set, упаковка→pack.
+    "client.unit.lm": "lm",
+    "client.unit.lmNoDot": "lm",
+    "client.unit.setShort": "set",
+    "client.unit.pack": "pack",
+    "client.unit.packShort": "pack",
 
     "client.price.tbd": "price TBD",
     "client.price.missing": "No price",
@@ -1329,6 +1344,13 @@ const STANDARD_UNIT_MAP = Object.freeze({
   л: "client.unit.l",
   комплект: "client.unit.set",
   услуга: "client.unit.service",
+  // Единицы, которые уже есть в каталоге и в refUnits, но раньше проваливались
+  // в passthrough и попадали в английские документы по-русски.
+  "м.п.": "client.unit.lm",
+  "м.п": "client.unit.lmNoDot",
+  "компл.": "client.unit.setShort",
+  упаковка: "client.unit.pack",
+  "уп.": "client.unit.packShort",
 });
 
 export function tUnit(language, rawUnit) {
