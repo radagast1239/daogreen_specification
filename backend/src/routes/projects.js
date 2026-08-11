@@ -82,6 +82,11 @@ import {
   normalizeProjectClientLanguage,
   resolveClientLanguagePatch,
 } from "../../../shared/projectClientLanguage.js";
+import {
+  MARKET_SCOPE_DOMESTIC,
+  isValidMarketScope,
+  normalizeMarketScope,
+} from "../../../shared/marketScope.js";
 import { validateProjectItemsForSave, validateSingleProjectItem } from "../services/projectItemValidation.js";
 import {
   buildClientProjectFromRelease,
@@ -136,11 +141,11 @@ const router = Router();
 
 const INSERT_PROJECT = db.prepare(`
   INSERT INTO projects (
-    id, name, client, city, area, height, sowing_area, type, currency, vat, comment,
+    id, name, market_scope, client, city, area, height, sowing_area, type, currency, vat, comment,
     status, client_token, selected_modules, zones, stellage_configs, manual_params, rooms, version,
     planner_plan, planner_sync_at
   ) VALUES (
-    @id, @name, @client, @city, @area, @height, @sowing_area, @type, @currency, @vat, @comment,
+    @id, @name, @market_scope, @client, @city, @area, @height, @sowing_area, @type, @currency, @vat, @comment,
     @status, @client_token, @selected_modules, @zones, @stellage_configs, @manual_params, @rooms, @version,
     @planner_plan, @planner_sync_at
   )
@@ -148,7 +153,7 @@ const INSERT_PROJECT = db.prepare(`
 
 const UPDATE_PROJECT = db.prepare(`
   UPDATE projects SET
-    name=@name, client=@client, city=@city, area=@area, height=@height,
+    name=@name, market_scope=@market_scope, client=@client, city=@city, area=@area, height=@height,
     sowing_area=@sowing_area, type=@type, currency=@currency, vat=@vat, comment=@comment,
     status=@status, selected_modules=@selected_modules, zones=@zones,
     stellage_configs=@stellage_configs, manual_params=@manual_params, rooms=@rooms, version=@version,
@@ -422,6 +427,7 @@ function projectRow(p) {
   return {
     id: p.id,
     name: p.name,
+    market_scope: normalizeMarketScope(p.marketScope),
     client: p.client || "",
     city: p.city || "",
     area: Number(p.area) || 0,
@@ -443,6 +449,24 @@ function projectRow(p) {
     planner_sync_at: p.plannerSyncAt || "",
     last_client_activity_at: p.lastClientActivityAt || null,
   };
+}
+
+function projectMarketScopeWrite(body, options = {}) {
+  const missing = Object.prototype.hasOwnProperty.call(options, "missing")
+    ? options.missing
+    : MARKET_SCOPE_DOMESTIC;
+  if (body && Object.prototype.hasOwnProperty.call(body, "market_scope")) {
+    const error = new Error("market_scope is not a supported API field; use marketScope");
+    error.code = "PROJECT_MARKET_SCOPE_FIELD_INVALID";
+    throw error;
+  }
+  if (!body || !Object.prototype.hasOwnProperty.call(body, "marketScope")) return missing;
+  if (!isValidMarketScope(body.marketScope)) {
+    const error = new Error("marketScope must be domestic or foreign");
+    error.code = "PROJECT_MARKET_SCOPE_INVALID";
+    throw error;
+  }
+  return body.marketScope;
 }
 
 function projectInsertRow(p) {
@@ -488,6 +512,7 @@ function mergeCurrencyIntoManualParams(manualParams, currencyPersist) {
 }
 
 export function createProject(body, { projectId = "" } = {}) {
+  const marketScope = projectMarketScopeWrite(body);
   const materials = listMaterials();
   const modules = listModules();
   const selected = body.selectedModules || [];
@@ -507,6 +532,7 @@ export function createProject(body, { projectId = "" } = {}) {
   INSERT_PROJECT.run(projectInsertRow({
     ...body,
     id,
+    marketScope,
     currency: currencyPersist.currency,
     manualParams,
     clientToken: clientToken(),
@@ -530,6 +556,7 @@ export function createProject(body, { projectId = "" } = {}) {
  */
 export function updateProject(id, patch) {
   const expectedRevision = requireExpectedRevision(id, patch?.expectedRevision);
+  const marketScopePatch = projectMarketScopeWrite(patch, { missing: undefined });
 
   // Captured inside the transaction, reported only after it commits.
   let reconcileMeta = null;
@@ -550,6 +577,9 @@ export function updateProject(id, patch) {
         materials: listMaterials(),
       });
       workingPatch.expectedRevision = expectedRevision;
+    }
+    if (marketScopePatch !== undefined) {
+      workingPatch = { ...workingPatch, marketScope: marketScopePatch };
     }
 
     const {
@@ -1358,7 +1388,7 @@ api.post("/", (req, res) => {
     res.status(201).json(createProject(req.body));
   } catch (e) {
     if (revisionErrorResponse(res, e)) return;
-    if (e.code === "PROJECT_CURRENCY_INVALID" || e.code === "PROJECT_CLIENT_LANGUAGE_INVALID") {
+    if (e.code === "PROJECT_CURRENCY_INVALID" || e.code === "PROJECT_CLIENT_LANGUAGE_INVALID" || e.code?.startsWith("PROJECT_MARKET_SCOPE_")) {
       return res.status(400).json({ error: e.message, code: e.code });
     }
     res.status(400).json({ error: e.message });
@@ -1378,7 +1408,7 @@ api.patch("/:id", (req, res) => {
     if (e.code === "ITEM_VALIDATION") {
       return res.status(400).json({ error: e.message, details: e.details, code: e.code });
     }
-    if (e.code === "PROJECT_CURRENCY_INVALID" || e.code === "PROJECT_CLIENT_LANGUAGE_INVALID") {
+    if (e.code === "PROJECT_CURRENCY_INVALID" || e.code === "PROJECT_CLIENT_LANGUAGE_INVALID" || e.code?.startsWith("PROJECT_MARKET_SCOPE_")) {
       return res.status(400).json({ error: e.message, code: e.code });
     }
     return res.status(400).json({ error: e.message, code: e.code });

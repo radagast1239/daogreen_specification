@@ -12,6 +12,7 @@ import { normalizeItemFlags, resolveItemType, resolveEffectiveSupplier } from ".
 import { runSqlMigrations } from "./migrations/runner.js";
 import { resolveProjectPlanFields } from "./plannerPlanState.js";
 import { normalizeProjectCurrency } from "../../shared/projectCurrency.js";
+import { normalizeMarketScope } from "../../shared/marketScope.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const dbPath = process.env.DATABASE_PATH || path.join(__dirname, "../data/daogreen.db");
@@ -83,6 +84,7 @@ export function initDb() {
     CREATE TABLE IF NOT EXISTS materials (
       id TEXT PRIMARY KEY,
       name TEXT NOT NULL,
+      catalog_scope TEXT NOT NULL DEFAULT 'domestic',
       unit TEXT NOT NULL DEFAULT 'шт.',
       base_price REAL NOT NULL DEFAULT 0,
       default_qty REAL NOT NULL DEFAULT 1,
@@ -112,6 +114,7 @@ export function initDb() {
     CREATE TABLE IF NOT EXISTS projects (
       id TEXT PRIMARY KEY,
       name TEXT NOT NULL,
+      market_scope TEXT NOT NULL DEFAULT 'domestic',
       client TEXT DEFAULT '',
       city TEXT DEFAULT '',
       area REAL DEFAULT 0,
@@ -236,6 +239,8 @@ function migrateDb() {
   `);
 
   addCol("materials", "responsible", "TEXT DEFAULT 'general'");
+  addCol("materials", "catalog_scope", "TEXT NOT NULL DEFAULT 'domestic'");
+  addCol("projects", "market_scope", "TEXT NOT NULL DEFAULT 'domestic'");
   addCol("project_items", "responsible", "TEXT DEFAULT 'general'");
   addCol("materials", "farm_section_id", "TEXT DEFAULT ''");
   addCol("materials", "cooling_kw", "REAL DEFAULT 0");
@@ -434,6 +439,7 @@ export function rowToMaterial(row) {
   return {
     id: row.id,
     name: row.name,
+    catalogScope: normalizeMarketScope(row.catalog_scope),
     nameOverridden: !!row.name_overridden,
     name_overridden: !!row.name_overridden,
     unit: row.unit,
@@ -585,6 +591,7 @@ export function rowToProject(row, items = []) {
   return {
     id: row.id,
     name: row.name,
+    marketScope: normalizeMarketScope(row.market_scope),
     client: row.client,
     city: row.city,
     area: row.area,

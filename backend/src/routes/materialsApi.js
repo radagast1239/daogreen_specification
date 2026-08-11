@@ -216,14 +216,21 @@ router.post("/", (req, res) => {
   try {
     res.status(201).json(createMaterial(req.body));
   } catch (e) {
-    res.status(400).json({ error: e.message });
+    res.status(400).json({ error: e.message, code: e.code });
   }
 });
 
-router.patch("/:id", (req, res) => {
-  const m = updateMaterial(req.params.id, req.body);
-  if (!m) return res.status(404).json({ error: "Not found" });
-  res.json(m);
+router.patch("/:id", (req, res, next) => {
+  try {
+    const m = updateMaterial(req.params.id, req.body);
+    if (!m) return res.status(404).json({ error: "Not found" });
+    res.json(m);
+  } catch (e) {
+    if (e.code?.startsWith("MATERIAL_CATALOG_SCOPE_")) {
+      return res.status(400).json({ error: e.message, code: e.code });
+    }
+    next(e);
+  }
 });
 
 router.delete("/:id", (req, res) => {

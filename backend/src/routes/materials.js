@@ -40,16 +40,21 @@ import {
   assertMaterialNotInUse,
 } from "../services/materialReferenceGuard.js";
 import { attachTranslationToMaterial } from "../services/materialTranslationService.js";
+import {
+  MARKET_SCOPE_DOMESTIC,
+  isValidMarketScope,
+  normalizeMarketScope,
+} from "../../../shared/marketScope.js";
 
 const INSERT_MAT = db.prepare(`
   INSERT INTO materials (
-    id, name, unit, base_price, default_qty, module, category, subcategory, farm_section_id, item_type,
+    id, name, catalog_scope, unit, base_price, default_qty, module, category, subcategory, farm_section_id, item_type,
     supplier, link, link_alt, photo_url, vat_rate, vat_included,
     client_note, tech_note, internal_note, status,
     needs_approval, is_consumable, is_spare_part, client_visible_default, responsible,
     cooling_kw, cooling_btu, exhaust_m3, tags, alternative_material_id, min_order_qty, order_step, default_item_role, pipe_cuts, breaker_specs, flow_specs, split_specs, modules_json, farm_sections_json, client_section, client_subsection, updated_at
   ) VALUES (
-    @id, @name, @unit, @base_price, @default_qty, @module, @category, @subcategory, @farm_section_id, @item_type,
+    @id, @name, @catalog_scope, @unit, @base_price, @default_qty, @module, @category, @subcategory, @farm_section_id, @item_type,
     @supplier, @link, @link_alt, @photo_url, @vat_rate, @vat_included,
     @client_note, @tech_note, @internal_note, @status,
     @needs_approval, @is_consumable, @is_spare_part, @client_visible_default, @responsible,
@@ -59,7 +64,7 @@ const INSERT_MAT = db.prepare(`
 
 const UPDATE_MAT = db.prepare(`
   UPDATE materials SET
-    name=@name, unit=@unit, base_price=@base_price, default_qty=@default_qty,
+    name=@name, catalog_scope=@catalog_scope, unit=@unit, base_price=@base_price, default_qty=@default_qty,
     module=@module, category=@category, subcategory=@subcategory, farm_section_id=@farm_section_id, item_type=@item_type,
     supplier=@supplier, link=@link, link_alt=@link_alt, photo_url=@photo_url,
     vat_rate=@vat_rate, vat_included=@vat_included,
@@ -103,6 +108,7 @@ function matToParams(m, id) {
   return {
     id: id || m.id || uid("m"),
     name: m.name,
+    catalog_scope: normalizeMarketScope(m.catalogScope),
     unit: m.unit || "шт.",
     base_price: Number(m.basePrice) || 0,
     default_qty: Number(m.defaultQty) ?? 1,
@@ -145,6 +151,24 @@ function matToParams(m, id) {
   };
 }
 
+function materialCatalogScopeWrite(body, options = {}) {
+  const missing = Object.prototype.hasOwnProperty.call(options, "missing")
+    ? options.missing
+    : MARKET_SCOPE_DOMESTIC;
+  if (body && Object.prototype.hasOwnProperty.call(body, "catalog_scope")) {
+    const error = new Error("catalog_scope is not a supported API field; use catalogScope");
+    error.code = "MATERIAL_CATALOG_SCOPE_FIELD_INVALID";
+    throw error;
+  }
+  if (!body || !Object.prototype.hasOwnProperty.call(body, "catalogScope")) return missing;
+  if (!isValidMarketScope(body.catalogScope)) {
+    const error = new Error("catalogScope must be domestic or foreign");
+    error.code = "MATERIAL_CATALOG_SCOPE_INVALID";
+    throw error;
+  }
+  return body.catalogScope;
+}
+
 export function listMaterials({ module, category, q, translationStatus, translationFilter } = {}) {
   let sql = "SELECT * FROM materials WHERE 1=1";
   const params = {};
@@ -185,7 +209,8 @@ export function getMaterial(id) {
 }
 
 export function createMaterial(data) {
-  const p = matToParams(data);
+  const catalogScope = materialCatalogScopeWrite(data);
+  const p = matToParams({ ...data, catalogScope });
   INSERT_MAT.run(p);
   const m = getMaterial(p.id);
   syncMaterialFarmSectionCatalog(m);
@@ -195,8 +220,14 @@ export function createMaterial(data) {
 export function updateMaterial(id, patch, { changedBy = "admin" } = {}) {
   const cur = getMaterial(id);
   if (!cur) return null;
+  const catalogScopePatch = materialCatalogScopeWrite(patch, { missing: undefined });
   
-  const merged = { ...cur, ...patch, id };
+  const merged = {
+    ...cur,
+    ...patch,
+    id,
+    ...(catalogScopePatch !== undefined ? { catalogScope: catalogScopePatch } : {}),
+  };
 
   // Явное сохранение responsible при частичном PATCH
   if (!("responsible" in patch)) {
