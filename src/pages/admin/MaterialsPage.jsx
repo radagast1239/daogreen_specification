@@ -821,12 +821,16 @@ export default function MaterialsPage() {
                 )}
                 <div className="form-grid material-edit-pair">
                   <div className="field">
-                    <label>Цена, ₽</label>
+                    {/* A material carries no currency of its own: basePrice is a plain
+                        catalog number and the project decides the money semantics. */}
+                    <label htmlFor="material-base-price">Базовая цена</label>
                     <input
+                      id="material-base-price"
                       type="number"
                       value={editing.basePrice}
                       onChange={(e) => setEditing({ ...editing, basePrice: Number(e.target.value) || 0 })}
                     />
+                    <p className="muted material-edit-hint">Валюта определяется проектом</p>
                   </div>
                   <div className="field">
                     <label>Единица</label>
