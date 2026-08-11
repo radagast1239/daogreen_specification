@@ -13,7 +13,7 @@ describe("C2.1.1 real row wiring and rename flow", () => {
   it("wires every row action to the project item id", () => {
     expect(page).toContain("onDetails={() => setInspectedItemId(it.id)}");
     expect(page).toContain('onRefresh={() => refreshFromBase([it.id], ["all"])}');
-    expect(page).toContain("onDuplicate={() => actions.itemAdd(project.id, { ...it })}");
+    expect(page).toContain("onDuplicate={() => addProjectItem({ ...it })}");
     expect(page).toContain("onMove={(target) => patchItem(it.id");
     expect(page).toContain("actions.itemDelete(project.id, it.id)");
     expect(menu).toContain("data-project-item-id={item.id}");
