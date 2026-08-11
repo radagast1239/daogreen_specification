@@ -322,10 +322,14 @@ describe("M1 material persistence and non-filtering", () => {
       catalogScope: "foreign",
       defaultQty: 1,
     });
-    const project = projects.createProject({
+    const initiallyForeign = projects.createProject({
       name: "Domestic with existing foreign item",
-      marketScope: "domestic",
+      marketScope: "foreign",
       items: [itemFor(material, { id: "it_public_foreign" })],
+    });
+    const project = projects.updateProject(initiallyForeign.id, {
+      expectedRevision: initiallyForeign.revision,
+      marketScope: "domestic",
     });
     const catalog = clientCatalogForProject(project);
     expect(catalog.materials).toEqual([
