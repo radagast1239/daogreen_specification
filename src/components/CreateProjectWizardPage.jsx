@@ -20,6 +20,11 @@ import {
   getProjectKindLabel,
   createProjectSubmitGuard,
 } from "../../shared/projectCreation.js";
+import {
+  MARKET_SCOPE_DOMESTIC,
+  PROJECT_MARKET_HINT,
+  PROJECT_MARKET_OPTIONS,
+} from "../lib/projectMarket.js";
 import { getProjectStatusLabel } from "../../shared/projectStatus.js";
 
 const STEPS = [
@@ -43,6 +48,7 @@ function blankForm() {
     comment: "",
     internalNote: "",
     scenario: CREATE_SCENARIO.EMPTY,
+    marketScope: MARKET_SCOPE_DOMESTIC,
     nameTouched: false,
   };
 }
@@ -182,6 +188,19 @@ export default function CreateProjectWizardPage() {
                       <option key={o.id} value={o.id}>{o.label}</option>
                     ))}
                   </select>
+                </div>
+                <div className="field">
+                  <label htmlFor="new-project-market">Рынок проекта</label>
+                  <select
+                    id="new-project-market"
+                    value={form.marketScope}
+                    onChange={(e) => setField("marketScope", e.target.value)}
+                  >
+                    {PROJECT_MARKET_OPTIONS.map((o) => (
+                      <option key={o.id} value={o.id}>{o.label}</option>
+                    ))}
+                  </select>
+                  <p className="muted" style={{ fontSize: 12, margin: "6px 0 0" }}>{PROJECT_MARKET_HINT}</p>
                 </div>
               </div>
             </>

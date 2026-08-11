@@ -116,6 +116,9 @@ export function buildNewProjectPayload(formState = {}) {
   return {
     name,
     client,
+    // Market is availability only: it never implies a currency, a country or a
+    // client language. Unset means the domestic catalogue.
+    marketScope: formState.marketScope === "foreign" ? "foreign" : "domestic",
     city,
     type,
     area: toFiniteNumber(formState.area, 0),

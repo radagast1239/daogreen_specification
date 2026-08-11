@@ -1,0 +1,111 @@
+import {
+  MARKET_SCOPE_DOMESTIC,
+  MARKET_SCOPE_FOREIGN,
+  isValidMarketScope,
+  materialCatalogScope,
+  projectMarketScope,
+} from "../../shared/marketScope.js";
+
+/** Admin-only market labels. Internal values stay domestic/foreign. */
+export const PROJECT_MARKET_LABELS = {
+  [MARKET_SCOPE_DOMESTIC]: "Россия",
+  [MARKET_SCOPE_FOREIGN]: "За рубежом",
+};
+
+export const PROJECT_MARKET_OPTIONS = [
+  { id: MARKET_SCOPE_DOMESTIC, label: PROJECT_MARKET_LABELS[MARKET_SCOPE_DOMESTIC] },
+  { id: MARKET_SCOPE_FOREIGN, label: PROJECT_MARKET_LABELS[MARKET_SCOPE_FOREIGN] },
+];
+
+export const PROJECT_MARKET_HINT =
+  "Россия — только российский каталог. За рубежом — российский и зарубежный каталоги.";
+
+export function projectMarketLabel(project) {
+  return PROJECT_MARKET_LABELS[projectMarketScope(project)];
+}
+
+export function normalizeProjectMarket(value) {
+  return isValidMarketScope(value) ? value : MARKET_SCOPE_DOMESTIC;
+}
+
+/**
+ * Existing foreign-linked rows in a project.
+ *
+ * A row only counts when its material is actually resolvable and actually
+ * foreign. An item whose material is missing or deleted is unknown, not
+ * foreign — normalisation would otherwise read a missing row as domestic and,
+ * worse, a bad lookup could inflate the warning the admin is asked to act on.
+ */
+export function foreignLinkedItems(items = [], materials = []) {
+  const byId = new Map((materials || []).map((m) => [String(m.id), m]));
+  return (items || []).filter((item) => {
+    const materialId = String(item?.materialId || "");
+    if (!materialId) return false;
+    const material = byId.get(materialId);
+    if (!material) return false;
+    return materialCatalogScope(material) === MARKET_SCOPE_FOREIGN;
+  });
+}
+
+export function countForeignLinkedItems(items, materials) {
+  return foreignLinkedItems(items, materials).length;
+}
+
+/** Plural-correct Russian count for the switch warning. */
+export function foreignItemsWarning(count) {
+  if (!count) return "";
+  const mod10 = count % 10;
+  const mod100 = count % 100;
+  let noun = "зарубежных позиций";
+  if (mod10 === 1 && mod100 !== 11) noun = "зарубежная позиция";
+  else if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) noun = "зарубежные позиции";
+  return `В проекте ${count} ${noun}. Они останутся в проекте, но новые зарубежные материалы добавить будет нельзя.`;
+}
+
+/**
+ * Switching to «Россия» is only a confirmation-worthy decision when the project
+ * actually holds foreign rows that will become unaddable.
+ */
+export function requiresForeignSwitchConfirmation(nextScope, foreignCount) {
+  return nextScope === MARKET_SCOPE_DOMESTIC && Number(foreignCount) > 0;
+}
+
+export const PROJECT_MARKET_ERROR_MESSAGES = {
+  MATERIAL_NOT_AVAILABLE_FOR_PROJECT_MARKET:
+    "Этот материал недоступен для проекта с рынком «Россия». Смените рынок проекта на «За рубежом» или выберите материал из российского каталога.",
+};
+
+/** Known market conflicts get a readable message; everything else falls through. */
+export function projectMarketErrorMessage(error) {
+  return PROJECT_MARKET_ERROR_MESSAGES[error?.code] || "";
+}
+
+/**
+ * Run a user-triggered project mutation without leaking a rejected promise to
+ * React's event loop. Market conflicts additionally refresh server authority
+ * so stale picker candidates disappear; unrelated failures retain their
+ * existing message and do not cause an availability refetch.
+ */
+export async function runProjectMarketMutation({
+  mutate,
+  refreshAuthority,
+  showError,
+  fallbackMessage = "Не удалось выполнить действие",
+}) {
+  try {
+    return { ok: true, value: await mutate() };
+  } catch (error) {
+    const friendly = projectMarketErrorMessage(error);
+    if (friendly && refreshAuthority) {
+      try {
+        await refreshAuthority();
+      } catch {
+        /* keep the original actionable market error */
+      }
+    }
+    showError?.(friendly || error?.message || fallbackMessage);
+    return { ok: false, error };
+  }
+}
+
+export { MARKET_SCOPE_DOMESTIC, MARKET_SCOPE_FOREIGN };
