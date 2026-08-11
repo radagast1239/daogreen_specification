@@ -84,10 +84,16 @@ import {
 } from "../../../shared/projectClientLanguage.js";
 import {
   MARKET_SCOPE_DOMESTIC,
+  allowedCatalogScopes,
   isValidMarketScope,
   normalizeMarketScope,
 } from "../../../shared/marketScope.js";
 import { validateProjectItemsForSave, validateSingleProjectItem } from "../services/projectItemValidation.js";
+import {
+  assertProjectMaterialLinksAvailable,
+  projectMaterialLinkSnapshot,
+  sendMaterialAvailabilityError,
+} from "../services/materialAvailability.js";
 import {
   buildClientProjectFromRelease,
   buildHistoricalClientPreview,
@@ -390,6 +396,15 @@ export function saveItemsWithin(projectId, items, options = {}) {
     allowLegacyMissingMaterialId: options.allowLegacyMissingMaterialId !== false,
   });
   const list = Array.isArray(items) ? items : [];
+  const previousMaterialByItemId = projectMaterialLinkSnapshot(projectId);
+  assertProjectMaterialLinksAvailable({
+    projectId,
+    project: options.project || null,
+    items: list,
+    previousMaterialByItemId,
+    preservePersistedCloneLinks: options.preservePersistedCloneLinks === true,
+    operation: options.operation || "bulk_replace",
+  });
   db.prepare("DELETE FROM project_items WHERE project_id = ?").run(projectId);
   let inserted = 0;
   for (const it of list) {
@@ -411,16 +426,31 @@ export function saveItems(projectId, items, options = {}) {
   run();
 }
 
-export function saveItemsAppend(projectId, items) {
-  const maxSort = db
-    .prepare("SELECT COALESCE(MAX(sort_order), 0) as m FROM project_items WHERE project_id = ?")
-    .get(projectId)?.m || 0;
-  let order = maxSort + 1;
-  for (const it of items) {
-    const row = itemToParams({ ...it, sortOrder: it.sortOrder ?? order++ }, projectId);
-    INSERT_ITEM.run(row);
-  }
-  touchProject(projectId);
+export function saveItemsAppend(projectId, items, options = {}) {
+  const write = () => {
+    const list = Array.isArray(items) ? items : [];
+    validateProjectItemsForSave(list, { allowLegacyMissingMaterialId: true });
+    if (options.availabilityPrevalidated !== true) {
+      assertProjectMaterialLinksAvailable({
+        projectId,
+        project: options.project || null,
+        items: list,
+        previousMaterialByItemId: new Map(),
+        operation: options.operation || "bulk_append",
+      });
+    }
+    const maxSort = db
+      .prepare("SELECT COALESCE(MAX(sort_order), 0) as m FROM project_items WHERE project_id = ?")
+      .get(projectId)?.m || 0;
+    let order = maxSort + 1;
+    for (const it of list) {
+      const row = itemToParams({ ...it, sortOrder: it.sortOrder ?? order++ }, projectId);
+      INSERT_ITEM.run(row);
+    }
+    touchProject(projectId);
+  };
+  if (db.isTransaction) return write();
+  return db.transaction(write)();
 }
 
 function projectRow(p) {
@@ -497,6 +527,13 @@ export function listProjects() {
   });
 }
 
+export function listMaterialsForProject(project, options = {}) {
+  return listMaterials({
+    ...options,
+    allowedScopes: allowedCatalogScopes(project),
+  });
+}
+
 function stripIncomingCurrencyMeta(manualParams) {
   if (!manualParams || typeof manualParams !== "object") return {};
   const { currencyMeta: _ignored, ...rest } = manualParams;
@@ -511,7 +548,10 @@ function mergeCurrencyIntoManualParams(manualParams, currencyPersist) {
   return mp;
 }
 
-export function createProject(body, { projectId = "" } = {}) {
+export function createProject(body, {
+  projectId = "",
+  preservePersistedCloneLinks = false,
+} = {}) {
   const marketScope = projectMarketScopeWrite(body);
   const materials = listMaterials();
   const modules = listModules();
@@ -529,7 +569,7 @@ export function createProject(body, { projectId = "" } = {}) {
     ?? normalizeProjectClientLanguage(manualParams.clientLanguage);
 
   const id = String(projectId || "").trim() || uid("p");
-  INSERT_PROJECT.run(projectInsertRow({
+  const project = {
     ...body,
     id,
     marketScope,
@@ -537,8 +577,15 @@ export function createProject(body, { projectId = "" } = {}) {
     manualParams,
     clientToken: clientToken(),
     selectedModules: selected,
-  }));
-  saveItems(id, items);
+  };
+  db.transaction(() => {
+    INSERT_PROJECT.run(projectInsertRow(project));
+    saveItemsWithin(id, items, {
+      project,
+      preservePersistedCloneLinks,
+      operation: preservePersistedCloneLinks ? "project_clone" : "project_create",
+    });
+  })();
   return loadProject(id);
 }
 
@@ -611,7 +658,13 @@ export function updateProject(id, patch) {
     }
 
     if (safePatch.items) {
-      saveItemsWithin(id, safePatch.items);
+      saveItemsWithin(id, safePatch.items, {
+        project: {
+          ...cur,
+          marketScope: marketScopePatch ?? cur.marketScope,
+        },
+        operation: isBuilderProjectSave(patch) ? "builder_save" : "project_save",
+      });
     }
 
     // Внутри транзакции чтение видит собственные незакоммиченные записи,
@@ -770,7 +823,7 @@ export function duplicateProject(id, body = {}) {
     })),
     manualParams: mergeCurrencyIntoManualParams(clonedMp, currencyPersist),
     rooms: remapRoomsSelectedItemIds(src.rooms, idMap),
-  }, { projectId: cloneProjectId });
+  }, { projectId: cloneProjectId, preservePersistedCloneLinks: true });
 }
 
 function presetRowToObj(row) {
@@ -821,7 +874,18 @@ export function importToProject(targetId, body = {}) {
   });
 
   if (!cloned.length) return { project: target, added: [], preview };
-  saveItemsAppend(targetId, cloned);
+  assertProjectMaterialLinksAvailable({
+    projectId: targetId,
+    project: target,
+    items: cloned,
+    previousMaterialByItemId: new Map(),
+    operation: "import_from_project",
+  });
+  saveItemsAppend(targetId, cloned, {
+    project: target,
+    operation: "import_from_project",
+    availabilityPrevalidated: true,
+  });
   logProjectEvent({
     projectId: targetId,
     actor: "admin",
@@ -883,7 +947,18 @@ export function applySectionTemplate(projectId, templateId, { targetModule } = {
     )
   );
 
-  saveItemsAppend(projectId, cloned);
+  assertProjectMaterialLinksAvailable({
+    projectId,
+    project: p,
+    items: cloned,
+    previousMaterialByItemId: new Map(),
+    operation: "apply_section_template",
+  });
+  saveItemsAppend(projectId, cloned, {
+    project: p,
+    operation: "apply_section_template",
+    availabilityPrevalidated: true,
+  });
   return { project: loadProject(projectId), added: cloned, preset };
 }
 
@@ -1243,6 +1318,12 @@ export function refreshItemsFromMaterial(projectId, { itemIds = [], fields = [] 
 export function addItem(projectId, item) {
   const it = { ...item, id: item.id || uid("it") };
   validateSingleProjectItem(it, { allowLegacyMissingMaterialId: false });
+  assertProjectMaterialLinksAvailable({
+    projectId,
+    items: [it],
+    previousMaterialByItemId: new Map(),
+    operation: "single_item_add",
+  });
   INSERT_ITEM.run(itemToParams(it, projectId));
   touchProject(projectId);
   return it;
@@ -1373,6 +1454,17 @@ api.get("/section-templates/list", (_req, res) => {
   res.json(listSectionTemplates());
 });
 
+api.get("/:id/available-materials", (req, res) => {
+  const p = loadProject(req.params.id);
+  if (!p) return res.status(404).json({ error: "Not found" });
+  res.json(listMaterialsForProject(p, {
+    module: req.query.module,
+    category: req.query.category,
+    q: req.query.q,
+    translationFilter: req.query.translationFilter || req.query.translationStatus,
+  }));
+});
+
 api.get("/:id", (req, res) => {
   const p = loadProject(req.params.id);
   if (!p) return res.status(404).json({ error: "Not found" });
@@ -1388,6 +1480,7 @@ api.post("/", (req, res) => {
     res.status(201).json(createProject(req.body));
   } catch (e) {
     if (revisionErrorResponse(res, e)) return;
+    if (sendMaterialAvailabilityError(res, e)) return;
     if (e.code === "PROJECT_CURRENCY_INVALID" || e.code === "PROJECT_CLIENT_LANGUAGE_INVALID" || e.code?.startsWith("PROJECT_MARKET_SCOPE_")) {
       return res.status(400).json({ error: e.message, code: e.code });
     }
@@ -1402,6 +1495,7 @@ api.patch("/:id", (req, res) => {
     res.json({ ...p, ...getProjectReleaseInfo(p) });
   } catch (e) {
     if (revisionErrorResponse(res, e)) return;
+    if (sendMaterialAvailabilityError(res, e)) return;
     if (e.code === "PUBLISH_VALIDATION") {
       return res.status(422).json({ error: e.message, problems: e.problems, code: e.code });
     }
@@ -1421,15 +1515,19 @@ api.delete("/:id", (req, res) => {
 });
 
 api.post("/:id/duplicate", (req, res) => {
-  const p = duplicateProject(req.params.id, req.body || {});
-  if (!p) return res.status(404).json({ error: "Not found" });
-  logProjectEvent({
-    projectId: p.id,
-    actor: "admin",
-    summary: `Daogreen: проект создан на основе прошлого (${req.body?.mode === "copy_as_is" ? "как есть" : "новая закупка"})`,
-    clientVisible: false,
-  });
-  res.status(201).json(p);
+  try {
+    const p = duplicateProject(req.params.id, req.body || {});
+    if (!p) return res.status(404).json({ error: "Not found" });
+    logProjectEvent({
+      projectId: p.id,
+      actor: "admin",
+      summary: `Daogreen: проект создан на основе прошлого (${req.body?.mode === "copy_as_is" ? "как есть" : "новая закупка"})`,
+      clientVisible: false,
+    });
+    res.status(201).json(p);
+  } catch (e) {
+    if (!sendMaterialAvailabilityError(res, e)) res.status(400).json({ error: e.message, code: e.code });
+  }
 });
 
 api.post("/:id/import-preview", (req, res) => {
@@ -1443,7 +1541,11 @@ api.post("/:id/import-from-project", (req, res) => {
     const changed = mutateWithRevision(req.params.id, req.body?.expectedRevision, () => importToProject(req.params.id, req.body || {}));
     if (!changed?.value) return res.status(404).json({ error: "Not found" });
     res.json({ ...changed.value, revision: changed.revision });
-  } catch (e) { if (!revisionErrorResponse(res, e)) res.status(400).json({ error: e.message, code: e.code }); }
+  } catch (e) {
+    if (!revisionErrorResponse(res, e) && !sendMaterialAvailabilityError(res, e)) {
+      res.status(400).json({ error: e.message, code: e.code });
+    }
+  }
 });
 
 api.get("/:id/compare/:otherId", (req, res) => {
@@ -1463,7 +1565,11 @@ api.post("/:id/apply-section-template", (req, res) => {
     const changed = mutateWithRevision(req.params.id, req.body?.expectedRevision, () => applySectionTemplate(req.params.id, req.body?.templateId, { targetModule: req.body?.targetModule }));
     if (!changed?.value) return res.status(404).json({ error: "Not found" });
     res.json({ ...changed.value, revision: changed.revision });
-  } catch (e) { if (!revisionErrorResponse(res, e)) res.status(400).json({ error: e.message, code: e.code }); }
+  } catch (e) {
+    if (!revisionErrorResponse(res, e) && !sendMaterialAvailabilityError(res, e)) {
+      res.status(400).json({ error: e.message, code: e.code });
+    }
+  }
 });
 
 api.post("/:id/approve-all", (req, res) => {
@@ -1498,6 +1604,7 @@ api.post("/:id/versions", (req, res) => {
     res.status(201).json({ ...v, revision: changed.revision });
   } catch (e) {
     if (revisionErrorResponse(res, e)) return;
+    if (sendMaterialAvailabilityError(res, e)) return;
     if (e.code === "RELEASE_COMMENT_TOO_LONG") {
       return res.status(400).json({ error: e.message, code: e.code });
     }
@@ -1824,6 +1931,7 @@ api.post("/:id/items", (req, res) => {
     res.status(201).json({ ...changed.value, revision: changed.revision });
   } catch (e) {
     if (revisionErrorResponse(res, e)) return;
+    if (sendMaterialAvailabilityError(res, e)) return;
     if (e.code === "ITEM_VALIDATION") {
       return res.status(400).json({ error: e.message, details: e.details, code: e.code });
     }
@@ -1849,6 +1957,7 @@ api.post("/:id/frame-bom/refresh", (req, res) => {
       plan: result.plan,
     });
   } catch (e) {
+    if (sendMaterialAvailabilityError(res, e)) return;
     const known = [
       "FRAME_BOM_REFRESH_CONFLICT",
       "FRAME_BOM_REFRESH_UNSAFE_DELETE",
