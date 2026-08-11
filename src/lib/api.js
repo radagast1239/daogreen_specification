@@ -120,6 +120,15 @@ export const api = {
     const q = new URLSearchParams(params).toString();
     return request(`/api/materials${q ? `?${q}` : ""}`);
   },
+  /**
+   * Materials a project may link for the FIRST time, per its saved market.
+   *
+   * Deliberately takes only the project id: the server derives availability
+   * from the stored project row, so no browser-supplied scope can widen it.
+   * Never pass catalogScopes/allowedScopes/marketScope here.
+   */
+  getProjectAvailableMaterials: (projectId) =>
+    request(`/api/projects/${projectId}/available-materials`),
   getMaterialTranslationCoverage: () => request("/api/materials/meta/translation-coverage"),
   upsertMaterialTranslation: (id, body) =>
     request(`/api/materials/${id}/translation`, { method: "PUT", body }),

@@ -5,6 +5,13 @@ import { PageHeader } from "../../components/Layout.jsx";
 import { useToast } from "../../components/Toast.jsx";
 import { formatBuilderSaveWarning } from "../../lib/builderSaveWarnings.js";
 import { api } from "../../lib/api.js";
+import { useProjectAvailableMaterials } from "../../lib/useProjectAvailableMaterials.js";
+import {
+  MARKET_SCOPE_DOMESTIC,
+  PROJECT_MARKET_HINT,
+  PROJECT_MARKET_OPTIONS,
+  normalizeProjectMarket,
+} from "../../lib/projectMarket.js";
 import SpecPickerTable, { countIncluded } from "../../components/SpecPickerTable.jsx";
 import { resolveCategories } from "../../lib/categories.js";
 import { DEFAULT_MANUAL_PARAMS } from "../../lib/itemHelpers.js";
@@ -182,6 +189,7 @@ export default function ProjectBuilderPage() {
     height: "",
     sowingArea: "",
     type: "проточка",
+    marketScope: MARKET_SCOPE_DOMESTIC,
     currency: DEFAULT_PROJECT_CURRENCY.symbol,
     currencyCode: DEFAULT_PROJECT_CURRENCY.code,
     currencySymbol: DEFAULT_PROJECT_CURRENCY.symbol,
@@ -221,7 +229,10 @@ export default function ProjectBuilderPage() {
           stellageCatalogs,
           materials: state.materials,
         });
-        setForm(hydrated.form);
+        setForm({
+          ...hydrated.form,
+          marketScope: normalizeProjectMarket(project.marketScope),
+        });
         setNameTouched(true);
         setStellages(hydrated.stellages);
         setRooms(hydrated.rooms);
@@ -268,6 +279,16 @@ export default function ProjectBuilderPage() {
       return fromStore;
     });
   }, [state.projects, loadedProjectId]);
+
+  // Market-scoped choices for the builder pickers. Falls back to the full
+  // catalogue only for an unsaved draft (no project row to scope against yet).
+  // A saved project shows no candidates until its authoritative scoped response
+  // arrives; it must never flash the global foreign catalogue in the meantime.
+  const { materials: projectAvailableMaterials, ready: projectAvailableReady } =
+    useProjectAvailableMaterials(loadedProject);
+  const builderPickableMaterials = loadedProject?.id
+    ? (projectAvailableReady ? projectAvailableMaterials : [])
+    : null;
 
   useEffect(() => {
     const fromUrl = searchParams.get("step");
@@ -1156,6 +1177,19 @@ export default function ProjectBuilderPage() {
               </select>
             </label>
             <label>
+              Рынок проекта
+              <select
+                aria-label="Рынок проекта"
+                value={form.marketScope || MARKET_SCOPE_DOMESTIC}
+                onChange={(e) => set("marketScope", e.target.value)}
+              >
+                {PROJECT_MARKET_OPTIONS.map((option) => (
+                  <option key={option.id} value={option.id}>{option.label}</option>
+                ))}
+              </select>
+              <span className="muted" style={{ fontSize: 12 }}>{PROJECT_MARKET_HINT}</span>
+            </label>
+            <label>
               Общая площадь, м²
               <input type="number" value={form.area} onChange={(e) => set("area", e.target.value)} />
             </label>
@@ -1462,6 +1496,7 @@ export default function ProjectBuilderPage() {
             lines={draft.items}
             onChange={(items) => setDraft((d) => ({ ...d, items }))}
             materials={state.materials}
+            pickableMaterials={builderPickableMaterials}
             catalogModule=""
             catalogLabel="позицию"
             onSaveMaterial={saveMaterial}
@@ -1582,6 +1617,7 @@ export default function ProjectBuilderPage() {
                   setFarmSectionLines((s) => ({ ...s, [effectiveFarmSectionId]: lines }))
                 }
                 materials={state.materials}
+                pickableMaterials={builderPickableMaterials}
                 catalogLabel="материал"
                 staticNames
                 onSaveMaterial={saveMaterial}

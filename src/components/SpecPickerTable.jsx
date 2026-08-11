@@ -122,6 +122,13 @@ export default function SpecPickerTable({
   lines,
   onChange,
   materials = [],
+  /**
+   * Materials offered in the "add from catalogue" list. Defaults to the full
+   * catalogue; a project passes its market-scoped list here. Kept separate from
+   * `materials` on purpose — that one still resolves existing lines, including
+   * rows whose material is no longer selectable.
+   */
+  pickableMaterials = null,
   catalogModule = "",
   farmSectionId = "",
   catalogLabel = "из базы",
@@ -203,17 +210,20 @@ export default function SpecPickerTable({
     [onChange, materials, catalogRefsOnly]
   );
 
+  /** Что вообще можно выбрать: список проекта, иначе вся база. */
+  const selectable = pickableMaterials || materials;
+
   /** Активные материалы базы; при catalogModule — только с этим модулем */
   const catalog = useMemo(() => {
     const ql = q.trim().toLowerCase();
-    return materials.filter((m) => {
+    return selectable.filter((m) => {
       if (m.status !== "active") return false;
       if (catalogModule && !materialInModule(m, catalogModule)) return false;
       if (!ql) return true;
       const hay = `${m.name} ${formatMaterialModulesLabel(m)} ${m.category || ""} ${m.supplier || ""}`.toLowerCase();
       return hay.includes(ql);
     });
-  }, [materials, q, catalogModule]);
+  }, [selectable, q, catalogModule]);
 
   const existingMaterialIds = useMemo(
     () => new Set(normalizedLines.map((ln) => ln.materialId).filter(Boolean)),
@@ -345,7 +355,7 @@ export default function SpecPickerTable({
 
   const addSelectedFromCatalog = () => {
     if (!pickedIds.size) return;
-    const toAdd = materials.filter((m) => pickedIds.has(m.id) && !existingMaterialIds.has(m.id));
+    const toAdd = selectable.filter((m) => pickedIds.has(m.id) && !existingMaterialIds.has(m.id));
     if (!toAdd.length) return;
     emitLines([
       ...normalizedLines,
@@ -670,7 +680,7 @@ export default function SpecPickerTable({
           }
         >
           <p className="muted" style={{ fontSize: 12, margin: "0 0 10px" }}>
-            Вся база ({materials.filter((m) => m.status === "active").length} поз.) — группы по категории
+            Вся база ({selectable.filter((m) => m.status === "active").length} поз.) — группы по категории
             (сантехника, крепёж, электрика…), внутри группы свежие изменения сверху.
           </p>
           <div className="row wrap" style={{ gap: 8, marginBottom: 10 }}>
