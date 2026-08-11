@@ -7,6 +7,7 @@ import {
   LEGACY_REVIEW_CATEGORY,
   REVIEW_CLIENT_SECTION,
 } from "../../shared/materialBulkActions.js";
+import { matchesCatalogScopeFilter } from "./materialCatalogScope.js";
 
 export const CATALOG_QUICK_FILTERS = [
   { id: "all", label: "Все" },
@@ -43,10 +44,11 @@ export function catalogColumnVisibility(preset = "main") {
   }
 }
 
-export function catalogHasActiveFilters({ q = "", category = "", quick = "all" } = {}) {
+export function catalogHasActiveFilters({ q = "", category = "", quick = "all", scope = "all" } = {}) {
   if (String(q || "").trim()) return true;
   if (category) return true;
   if (quick && quick !== "all") return true;
+  if (scope && scope !== "all") return true;
   return false;
 }
 
@@ -86,12 +88,13 @@ export function matchCatalogQuickFilter(entry, material, quickId) {
 
 export function filterMaterialsCatalog(
   materials,
-  { q = "", category = "", quick = "all", entriesById = new Map() } = {}
+  { q = "", category = "", quick = "all", scope = "all", entriesById = new Map() } = {}
 ) {
   const ql = String(q || "")
     .trim()
     .toLowerCase();
   return (materials || []).filter((m) => {
+    if (!matchesCatalogScopeFilter(m, scope)) return false;
     if (ql && !String(m.name || "")
       .toLowerCase()
       .includes(ql)) {

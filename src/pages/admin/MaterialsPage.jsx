@@ -57,8 +57,19 @@ import {
   materialsEmptyMessage,
   sortMaterialsCatalog,
 } from "../../lib/materialsCatalogView.js";
+import {
+  CATALOG_SCOPE_FILTERS,
+  CATALOG_SCOPE_OPTIONS,
+  applyCatalogScopeSelection,
+  catalogScopeErrorMessage,
+  materialScopeLabel,
+  reconcileDraftAfterScopeConflict,
+  toMaterialEditDraft,
+} from "../../lib/materialCatalogScope.js";
+import { MARKET_SCOPE_DOMESTIC, MARKET_SCOPE_FOREIGN } from "../../../shared/marketScope.js";
 const blank = {
   name: "",
+  catalogScope: MARKET_SCOPE_DOMESTIC,
   unit: "шт.",
   basePrice: 0,
   defaultQty: 0,
@@ -105,7 +116,7 @@ const blank = {
 export default function MaterialsPage() {
   const { state, actions } = useStore();
   const ref = state.reference;
-  const { confirm, success } = useToast();
+  const { confirm, success, error } = useToast();
   const [searchParams, setSearchParams] = useSearchParams();
   const tab = ["import", "duplicates", "quality"].includes(searchParams.get("tab"))
     ? searchParams.get("tab")
@@ -113,6 +124,7 @@ export default function MaterialsPage() {
   const setTab = (t) => setSearchParams(t === "base" ? {} : { tab: t });
   const [q, setQ] = useState("");
   const [catF, setCatF] = useState("");
+  const [scopeF, setScopeF] = useState("all");
   const [translationFilter, setTranslationFilter] = useState("all");
   const [coverage, setCoverage] = useState(null);
   const [quickF, setQuickF] = useState("all");
@@ -157,13 +169,15 @@ export default function MaterialsPage() {
   const colVis = useMemo(() => catalogColumnVisibility(colPreset), [colPreset]);
 
   const filtersActive =
-    catalogHasActiveFilters({ q, category: catF, quick: quickF }) || translationFilter !== "all";
+    catalogHasActiveFilters({ q, category: catF, quick: quickF, scope: scopeF })
+    || translationFilter !== "all";
 
   const filtered = useMemo(() => {
     const list = filterMaterialsCatalog(state.materials, {
       q: "",
       category: catF,
       quick: quickF,
+      scope: scopeF,
       entriesById,
     }).filter((m) => {
       const ql = q.trim().toLowerCase();
@@ -175,7 +189,15 @@ export default function MaterialsPage() {
       return true;
     });
     return sortMaterialsCatalog(list, sortF);
-  }, [state.materials, q, catF, quickF, sortF, entriesById, translationFilter]);
+  }, [state.materials, q, catF, quickF, scopeF, sortF, entriesById, translationFilter]);
+
+  const scopeCounts = useMemo(() => {
+    const counts = { all: state.materials.length, [MARKET_SCOPE_DOMESTIC]: 0, [MARKET_SCOPE_FOREIGN]: 0 };
+    for (const m of state.materials) {
+      counts[m.catalogScope === MARKET_SCOPE_FOREIGN ? MARKET_SCOPE_FOREIGN : MARKET_SCOPE_DOMESTIC] += 1;
+    }
+    return counts;
+  }, [state.materials]);
 
   const emptyMsg = materialsEmptyMessage({
     sourceCount: state.materials.length,
@@ -186,6 +208,7 @@ export default function MaterialsPage() {
   const resetFilters = () => {
     setQ("");
     setCatF("");
+    setScopeF("all");
     setTranslationFilter("all");
     setQuickF("all");
     setSortF("name");
@@ -275,7 +298,7 @@ export default function MaterialsPage() {
     if (!m) return;
     setEditing(
       patchMaterialFarmSections(
-        patchMaterialModules({ ...m }, resolveMaterialModules(m)),
+        patchMaterialModules(toMaterialEditDraft(m), resolveMaterialModules(m)),
         resolveMaterialFarmSections(m)
       )
     );
@@ -300,25 +323,53 @@ export default function MaterialsPage() {
     const mods = normalizeMaterialModules(editing.modules ?? editing.module).filter((m) =>
       activeModules.includes(m)
     );
-    const payload = patchMaterialFarmSections(
+    const { originalCatalogScope: _stored, ...draft } = patchMaterialFarmSections(
       patchMaterialModules({ ...editing, defaultQty: 0, responsible: editing.responsible || "general" }, mods),
       editing.farmSections ?? resolveMaterialFarmSections(editing)
     );
+    const payload = draft;
+    const translation =
+      editing.nameEn || editing.descriptionEn || editing.unitEn || editing.translationStatus
+        ? {
+            locale: "en",
+            name: editing.nameEn || "",
+            description: editing.descriptionEn || "",
+            unit: editing.unitEn || "",
+            translationStatus: editing.translationStatus || "translated",
+            translatorNote: editing.translatorNote || "",
+          }
+        : null;
+
     let savedId = payload.id;
-    if (payload.id) await actions.materialUpdate(payload.id, payload);
-    else {
-      const created = await actions.materialAdd(payload);
-      savedId = created?.id || payload.id;
+    try {
+      if (payload.id) await actions.materialUpdate(payload.id, payload);
+      else {
+        const created = await actions.materialAdd(payload);
+        savedId = created?.id || payload.id;
+      }
+    } catch (e) {
+      // The material row is rejected as a whole, so nothing was persisted. Drop
+      // the optimistic catalogue choice back to the stored one and keep the
+      // modal open so the admin does not lose the rest of the draft (M3 §28).
+      const friendly = catalogScopeErrorMessage(e);
+      if (friendly) {
+        setEditing(reconcileDraftAfterScopeConflict);
+        await actions.refreshMaterials();
+      }
+      error(friendly || e.message);
+      return;
     }
-    if (savedId && (editing.nameEn || editing.descriptionEn || editing.unitEn || editing.translationStatus)) {
-      await api.upsertMaterialTranslation(savedId, {
-        locale: "en",
-        name: editing.nameEn || "",
-        description: editing.descriptionEn || "",
-        unit: editing.unitEn || "",
-        translationStatus: editing.translationStatus || "translated",
-        translatorNote: editing.translatorNote || "",
-      });
+
+    if (savedId && translation) {
+      try {
+        await api.upsertMaterialTranslation(savedId, translation);
+      } catch (e) {
+        // The material row is already committed. Surface a precise error instead
+        // of a false full success (M3 §18).
+        await actions.refreshMaterials();
+        error(`Материал сохранён, но английскую версию сохранить не удалось: ${e.message}`);
+        return;
+      }
       await actions.refreshMaterials();
       try {
         setCoverage(await api.getMaterialTranslationCoverage());
@@ -435,6 +486,25 @@ export default function MaterialsPage() {
               </option>
             ))}
           </select>
+          <div
+            className="materials-catalog-filters__quick"
+            role="group"
+            aria-label="Каталог"
+          >
+            <span className="muted" style={{ fontSize: 12, alignSelf: "center" }}>Каталог:</span>
+            {CATALOG_SCOPE_FILTERS.map((f) => (
+              <button
+                key={f.id}
+                type="button"
+                className={"btn btn-sm" + (scopeF === f.id ? " btn-primary" : " btn-ghost")}
+                aria-pressed={scopeF === f.id}
+                onClick={() => setScopeF(f.id)}
+              >
+                {f.label}
+                <span className="muted" style={{ marginLeft: 6 }}>{scopeCounts[f.id] ?? 0}</span>
+              </button>
+            ))}
+          </div>
           <div className="materials-catalog-filters__quick">
             {CATALOG_QUICK_FILTERS.map((f) => (
               <button
@@ -651,8 +721,26 @@ export default function MaterialsPage() {
               <summary>Основное</summary>
               <div className="material-edit-section__body">
                 <div className="field">
-                  <label>Наименование *</label>
-                  <input value={editing.name} onChange={(e) => setEditing({ ...editing, name: e.target.value })} />
+                  <label htmlFor="material-catalog-scope">Каталог</label>
+                  <select
+                    id="material-catalog-scope"
+                    value={editing.catalogScope || MARKET_SCOPE_DOMESTIC}
+                    onChange={(e) => setEditing(applyCatalogScopeSelection(editing, e.target.value))}
+                  >
+                    {CATALOG_SCOPE_OPTIONS.map((o) => (
+                      <option key={o.id} value={o.id}>
+                        {o.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="field">
+                  <label htmlFor="material-primary-name">Наименование *</label>
+                  <input
+                    id="material-primary-name"
+                    value={editing.name}
+                    onChange={(e) => setEditing({ ...editing, name: e.target.value })}
+                  />
                 </div>
                 <div className="card" style={{ padding: 12, marginBottom: 14, background: "var(--bg-light, #f7faf8)" }}>
                   <strong style={{ fontSize: 13 }}>Английская версия</strong>
@@ -1043,6 +1131,7 @@ const MaterialRow = function MaterialRow({
           <div className="muted materials-name-sub">{materialSpecSubtitle(m)}</div>
         )}
         <div className="materials-name-badges">
+          <span className="chip chip--neutral">{materialScopeLabel(m)}</span>
           {statusChips
             .filter((c) => c.id !== "ready")
             .slice(0, 3)
@@ -1172,7 +1261,7 @@ function DuplicatesTab({ materials, onMerged }) {
       load();
       onMerged?.();
     } catch (e) {
-      error(e.message);
+      error(catalogScopeErrorMessage(e) || e.message);
     }
   };
 
