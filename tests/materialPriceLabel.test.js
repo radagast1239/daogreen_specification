@@ -35,6 +35,18 @@ function materialEditorSource() {
   return pageSource.slice(start, end);
 }
 
+/**
+ * Currency symbols, and currency codes at word boundaries so «За рубежом» is
+ * not mistaken for a rouble abbreviation.
+ */
+function assertNoCurrencyClaim(source, label) {
+  for (const symbol of ["₽", "€", "£", "¥"]) {
+    expect(source, `${label} must not contain ${symbol}`).not.toContain(symbol);
+  }
+  expect(source, `${label} must not name a currency`).not.toMatch(/\b(AED|RUB|USD|EUR|дирхам)\b/i);
+  expect(source, `${label} must not name roubles`).not.toMatch(/руб\.|рубл/i);
+}
+
 const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "daogreen-m31-price-"));
 let db;
 let server;
@@ -101,13 +113,7 @@ describe("M3.1 material editor carries no currency claim", () => {
   });
 
   it("shows no currency symbol or code anywhere in the editor", () => {
-    const editor = materialEditorSource();
-    for (const symbol of ["₽", "€", "£", "¥"]) {
-      expect(editor).not.toContain(symbol);
-    }
-    // word boundaries: «За рубежом» must not read as a rouble abbreviation
-    expect(editor).not.toMatch(/\b(AED|RUB|USD|EUR|дирхам)\b/i);
-    expect(editor).not.toMatch(/руб\.|рубл/i);
+    assertNoCurrencyClaim(materialEditorSource(), "the material editor");
   });
 
   it("uses one static label for both catalogues, not a scope-dependent one", () => {
@@ -123,6 +129,41 @@ describe("M3.1 material editor carries no currency claim", () => {
     const editor = materialEditorSource();
     expect(editor).toMatch(/id="material-base-price"[\s\S]{0,120}value=\{editing\.basePrice\}/);
     expect(editor).toMatch(/basePrice: Number\(e\.target\.value\) \|\| 0/);
+  });
+});
+
+describe("M3.2 no material-price surface claims a currency", () => {
+  it("renders the catalogue price cell as «12.5 / шт.», not «12.5 ₽ / шт.»", () => {
+    expect(pageSource).toContain(
+      '<span className="muted materials-price-unit">/ {m.unit || "ед."}</span>',
+    );
+  });
+
+  it("renders price history as «12.5 → 13.5 · дата», not «… ₽ · дата»", () => {
+    expect(pageSource).toContain(
+      "{r.oldPrice} → {r.newPrice} · {new Date(r.createdAt).toLocaleDateString(\"ru-RU\")}",
+    );
+  });
+
+  it("renders the duplicates row price with no currency marker", () => {
+    expect(pageSource).toMatch(
+      /\{it\.module\} · \{it\.supplier \|\| "—"\} · \{it\.base_price\}\s*\r?\n/,
+    );
+  });
+
+  it("keeps the whole Materials admin page free of currency claims", () => {
+    // The only «руб» left on the page is the word «За рубежом», which the
+    // word-boundary checks deliberately allow.
+    assertNoCurrencyClaim(pageSource, "MaterialsPage");
+    expect(pageSource).toContain("За рубежом");
+  });
+
+  it("applies one rendering contract to both catalogues, with no scope-dependent branch", () => {
+    // A per-scope price format would re-introduce the same false claim from the
+    // other side, so no price markup may depend on catalogScope.
+    expect(pageSource).not.toMatch(/catalogScope[^\n]*(basePrice|base_price|Price)/);
+    expect(pageSource).not.toMatch(/(basePrice|base_price)[^\n]*catalogScope/);
+    expect(pageSource.match(/materials-price-unit/g)).toHaveLength(1);
   });
 });
 
@@ -189,6 +230,28 @@ describe("M3.1 basePrice value contract is untouched", () => {
     );
     expect((await saveThroughEditor(backToDomestic)).status).toBe(200);
     expect(materials.getMaterial(id)).toMatchObject({ catalogScope: "domestic", basePrice: 77.25 });
+  });
+
+  it("records price history with the exact numbers, unconverted", async () => {
+    const saved = await saveThroughEditor({
+      name: "Материал с историей цен",
+      catalogScope: "foreign",
+      unit: "шт.",
+      basePrice: 12.5,
+      defaultQty: 1,
+    });
+    const id = saved.body.id;
+
+    await saveThroughEditor({
+      ...materials.getMaterial(id),
+      originalCatalogScope: "foreign",
+      basePrice: 13.5,
+    });
+    expect(materials.getMaterial(id).basePrice).toBe(13.5);
+
+    const history = await request("GET", `/api/materials/${id}/price-history`);
+    expect(history.status).toBe(200);
+    expect(history.body[0]).toMatchObject({ oldPrice: 12.5, newPrice: 13.5 });
   });
 
   it("applies no FX: the scope selection never rewrites basePrice", () => {

@@ -1193,7 +1193,7 @@ const MaterialRow = function MaterialRow({
               patchPrice(m.id, priceDraft[m.id]);
             }}
           />
-          <span className="muted materials-price-unit">₽ / {m.unit || "ед."}</span>
+          <span className="muted materials-price-unit">/ {m.unit || "ед."}</span>
           {priceWarn && <span className="materials-price-hint">Нет цены</span>}
         </div>
       </td>
@@ -1249,7 +1249,7 @@ function PriceHistoryBlock({ materialId }) {
       <ul style={{ margin: 0, paddingLeft: 18, fontSize: 12 }} className="muted">
         {rows.slice(0, 8).map((r, i) => (
           <li key={`${r.createdAt}-${i}`}>
-            {r.oldPrice} → {r.newPrice} ₽ · {new Date(r.createdAt).toLocaleDateString("ru-RU")}
+            {r.oldPrice} → {r.newPrice} · {new Date(r.createdAt).toLocaleDateString("ru-RU")}
             {r.changedBy ? ` · ${r.changedBy}` : ""}
           </li>
         ))}
@@ -1313,7 +1313,7 @@ function DuplicatesTab({ materials, onMerged }) {
           {g.items.map((it) => (
             <div key={it.id} className="row between" style={{ fontSize: 13, marginBottom: 6 }}>
               <span>
-                {it.module} · {it.supplier || "—"} · {it.base_price} ₽
+                {it.module} · {it.supplier || "—"} · {it.base_price}
               </span>
               <div className="row" style={{ gap: 6 }}>
                 <button className="btn btn-sm btn-primary" onClick={() => merge(it.id, g)}>
