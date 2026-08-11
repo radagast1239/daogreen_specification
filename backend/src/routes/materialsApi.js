@@ -46,6 +46,7 @@ import {
   upsertMaterialTranslation,
 } from "../services/materialTranslationService.js";
 import XLSX from "xlsx";
+import { sendCanonicalMaterialCatalogError } from "../services/canonicalMaterialCatalog.js";
 
 function sendMaterialCatalogError(res, e) {
   if (e instanceof MaterialCatalogError) {
@@ -182,7 +183,7 @@ router.post("/merge", (req, res) => {
   try {
     res.json(mergeMaterials(req.body.keepId, req.body.duplicateId));
   } catch (e) {
-    res.status(400).json({ error: e.message });
+    res.status(e.status || 400).json({ error: e.message, code: e.code });
   }
 });
 
@@ -216,6 +217,7 @@ router.post("/", (req, res) => {
   try {
     res.status(201).json(createMaterial(req.body));
   } catch (e) {
+    if (sendCanonicalMaterialCatalogError(res, e)) return;
     res.status(400).json({ error: e.message, code: e.code });
   }
 });
@@ -226,6 +228,7 @@ router.patch("/:id", (req, res, next) => {
     if (!m) return res.status(404).json({ error: "Not found" });
     res.json(m);
   } catch (e) {
+    if (sendCanonicalMaterialCatalogError(res, e)) return;
     if (e.code?.startsWith("MATERIAL_CATALOG_SCOPE_")) {
       return res.status(400).json({ error: e.message, code: e.code });
     }

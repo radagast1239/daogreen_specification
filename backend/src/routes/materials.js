@@ -45,6 +45,7 @@ import {
   isValidMarketScope,
   normalizeMarketScope,
 } from "../../../shared/marketScope.js";
+import { assertMaterialCanonicalCatalogCompatible } from "../services/canonicalMaterialCatalog.js";
 
 const INSERT_MAT = db.prepare(`
   INSERT INTO materials (
@@ -169,9 +170,32 @@ function materialCatalogScopeWrite(body, options = {}) {
   return body.catalogScope;
 }
 
-export function listMaterials({ module, category, q, translationStatus, translationFilter } = {}) {
+export function listMaterials({
+  module,
+  category,
+  q,
+  translationStatus,
+  translationFilter,
+  allowedScopes,
+  catalogScopes,
+} = {}) {
   let sql = "SELECT * FROM materials WHERE 1=1";
   const params = {};
+  const requestedScopes = catalogScopes ?? allowedScopes;
+  if (requestedScopes !== undefined) {
+    const scopes = [...new Set((Array.isArray(requestedScopes) ? requestedScopes : [requestedScopes])
+      .filter(isValidMarketScope))];
+    if (!scopes.length) {
+      sql += " AND 1=0";
+    } else {
+      const placeholders = scopes.map((scope, index) => {
+        const key = `catalogScope${index}`;
+        params[key] = scope;
+        return `@${key}`;
+      });
+      sql += ` AND catalog_scope IN (${placeholders.join(", ")})`;
+    }
+  }
   if (category) {
     sql += " AND category = @category";
     params.category = category;
@@ -211,6 +235,7 @@ export function getMaterial(id) {
 export function createMaterial(data) {
   const catalogScope = materialCatalogScopeWrite(data);
   const p = matToParams({ ...data, catalogScope });
+  assertMaterialCanonicalCatalogCompatible(rowToMaterial(p));
   INSERT_MAT.run(p);
   const m = getMaterial(p.id);
   syncMaterialFarmSectionCatalog(m);
@@ -228,6 +253,7 @@ export function updateMaterial(id, patch, { changedBy = "admin" } = {}) {
     id,
     ...(catalogScopePatch !== undefined ? { catalogScope: catalogScopePatch } : {}),
   };
+  assertMaterialCanonicalCatalogCompatible(merged);
 
   // Явное сохранение responsible при частичном PATCH
   if (!("responsible" in patch)) {
@@ -412,20 +438,28 @@ export function duplicateModule(id) {
     copyName = `${src.name} (копия ${n++})`;
   }
 
-  const newMod = createModule({
-    name: copyName,
-    type: src.type,
-    tech: src.tech,
-    section: src.section,
-    icon: src.icon,
-    color: src.color,
-    farmSectionId: src.farmSectionId,
-  });
+  return db.transaction(() => {
+    const newMod = createModule({
+      name: copyName,
+      type: src.type,
+      tech: src.tech,
+      section: src.section,
+      icon: src.icon,
+      color: src.color,
+      farmSectionId: src.farmSectionId,
+    });
 
-  const mats = listMaterials({ module: src.name });
-  for (const m of mats) {
-    createMaterial({ ...m, id: undefined, modules: [copyName], module: copyName });
-  }
+    const mats = listMaterials({ module: src.name });
+    for (const m of mats) {
+      createMaterial({
+        ...m,
+        id: undefined,
+        catalogScope: m.catalogScope,
+        modules: [copyName],
+        module: copyName,
+      });
+    }
 
-  return { module: newMod, materialCount: mats.length };
+    return { module: newMod, materialCount: mats.length };
+  })();
 }

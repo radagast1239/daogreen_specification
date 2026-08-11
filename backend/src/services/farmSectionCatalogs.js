@@ -44,7 +44,7 @@ export function ensureFarmSectionCatalogs() {
   }
 
   const sections = resolveSections(settings);
-  const materials = listMaterials();
+  const materials = listMaterials({ allowedScopes: ["domestic"] });
   let filled = 0;
 
   for (const sec of sections) {

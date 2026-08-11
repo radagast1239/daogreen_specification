@@ -53,6 +53,10 @@ import {
 import {
   validateSettingsPatch,
 } from "../services/settingsSchema.js";
+import {
+  assertCanonicalCatalogSettingsDomestic,
+  sendCanonicalMaterialCatalogError,
+} from "../services/canonicalMaterialCatalog.js";
 
 const uploadDir = resolveUploadRoot();
 if (uploadDir) fs.mkdirSync(uploadDir, { recursive: true });
@@ -205,6 +209,7 @@ router.post("/modules/:id/duplicate", (req, res) => {
     if (!result) return res.status(404).json({ error: "Not found" });
     res.status(201).json(result);
   } catch (e) {
+    if (sendCanonicalMaterialCatalogError(res, e)) return;
     res.status(400).json({ error: e.message });
   }
 });
@@ -494,6 +499,7 @@ router.patch("/settings", (req, res) => {
   }
 
   try {
+    assertCanonicalCatalogSettingsDomestic(validation.values);
     db.transaction(() => {
       const upsert = db.prepare(
         "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value"
@@ -503,6 +509,7 @@ router.patch("/settings", (req, res) => {
       }
     })();
   } catch (e) {
+    if (sendCanonicalMaterialCatalogError(res, e)) return;
     console.error("[settings] PATCH failed:", e?.message || e);
     return res.status(500).json({ error: "Settings update failed", code: "SETTINGS_UPDATE_FAILED" });
   }

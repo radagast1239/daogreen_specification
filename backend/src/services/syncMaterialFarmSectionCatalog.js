@@ -1,6 +1,7 @@
 import { db } from "../db.js";
 import { resolveMaterialFarmSections } from "../../../shared/materialFarmSections.js";
 import { slimCatalogEntryFromMaterial } from "../../../shared/catalogLine.js";
+import { assertDomesticCanonicalMaterial } from "./canonicalMaterialCatalog.js";
 
 function parseJson(raw, fallback) {
   try {
@@ -53,6 +54,10 @@ function upsertInSection(catalogs, sectionId, material) {
 /** Синхронизация шаблонов разделов фермы при сохранении материала */
 export function syncMaterialFarmSectionCatalog(material, prevMaterial = null) {
   if (!material?.id) return { changed: false };
+
+  if (material.status === "active" && resolveMaterialFarmSections(material).length) {
+    assertDomesticCanonicalMaterial(material, "farmSectionCatalog");
+  }
 
   const catalogs = loadCatalogs();
   let changed = false;
