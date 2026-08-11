@@ -5,6 +5,17 @@ import SaveSectionTemplateModal from "../../components/SaveSectionTemplateModal.
 import AddMaterialToSpecModal from "../../components/AddMaterialToSpecModal.jsx";
 import { buildProjectItemFromMaterial, findDuplicateMaterialInModule } from "../../lib/addProjectItemFromMaterial.js";
 import { api } from "../../lib/api.js";
+import { useProjectAvailableMaterials } from "../../lib/useProjectAvailableMaterials.js";
+import {
+  MARKET_SCOPE_DOMESTIC,
+  PROJECT_MARKET_HINT,
+  PROJECT_MARKET_OPTIONS,
+  countForeignLinkedItems,
+  foreignItemsWarning,
+  requiresForeignSwitchConfirmation,
+  runProjectMarketMutation,
+} from "../../lib/projectMarket.js";
+import { projectMarketScope } from "../../../shared/marketScope.js";
 import CoolingFarmTab from "../../components/CoolingFarmTab.jsx";
 import RoomsEditor from "../../components/RoomsEditor.jsx";
 import StructuredSpecEditor from "../../components/StructuredSpecEditor.jsx";
@@ -327,6 +338,26 @@ export default function SpecEditorPage() {
     nav(buildBuilderDraftPath(project.id, { step: resolveBuilderWizardStep(project) }), { replace: true });
   }, [project, loading, nav]);
 
+  // Declared above the early returns so the hook order stays stable while the
+  // project is still loading.
+  const marketScope = projectMarketScope(project);
+  const [marketSaving, setMarketSaving] = useState(false);
+  const foreignLinkedCount = useMemo(
+    () => countForeignLinkedItems(project?.items, state.materials),
+    [project?.items, state.materials]
+  );
+  const {
+    materials: availableMaterials,
+    refresh: refreshAvailableMaterials,
+  } = useProjectAvailableMaterials(project);
+  const refreshProjectMarketAuthority = useCallback(async () => {
+    if (!project?.id) return;
+    await Promise.allSettled([
+      actions.loadProject(project.id),
+      refreshAvailableMaterials(),
+    ]);
+  }, [actions, project?.id, refreshAvailableMaterials]);
+
   if (loading && !project) {
     return (
       <div className="content">
@@ -402,6 +433,37 @@ export default function SpecEditorPage() {
   const saveManualParam = (key, value) => {
     const mp = project.manualParams && typeof project.manualParams === "object" ? project.manualParams : {};
     return actions.projectUpdate(project.id, { manualParams: { ...mp, [key]: value } });
+  };
+
+  const changeMarketScope = async (nextScope) => {
+    if (nextScope === marketScope || marketSaving) return;
+    // Existing foreign rows are preserved by the server; the admin is warned
+    // that they simply stop being addable, never that they are removed.
+    if (requiresForeignSwitchConfirmation(nextScope, foreignLinkedCount)) {
+      const ok = await confirm({
+        title: "Сменить рынок на «Россия»?",
+        message: foreignItemsWarning(foreignLinkedCount),
+        confirmLabel: "Сменить рынок",
+      });
+      if (!ok) return;
+    }
+    setMarketSaving(true);
+    try {
+      await actions.projectUpdate(project.id, { marketScope: nextScope });
+      success("Рынок проекта обновлён");
+    } catch (e) {
+      // The project row is rejected as a whole, so the stored market still
+      // wins. Reload it after validation/revision/network failures when the
+      // server is reachable, rather than leaving a stale tab authoritative.
+      try {
+        await actions.loadProject(project.id);
+      } catch {
+        /* retain the last confirmed non-optimistic state */
+      }
+      error(e.message || "Не удалось сменить рынок проекта");
+    } finally {
+      setMarketSaving(false);
+    }
   };
 
   const floorPlanEntry = getFloorPlanEntry(project.manualParams);
@@ -773,6 +835,7 @@ export default function SpecEditorPage() {
           targetProjectId={project.id}
           projects={state.projects}
           onClose={() => setImportOpen(false)}
+          onMarketConflict={refreshProjectMarketAuthority}
           onImported={async () => {
             await actions.loadProject(project.id);
             success("Позиции добавлены");
@@ -868,6 +931,29 @@ export default function SpecEditorPage() {
             onInternalExcel={exportSpec}
             hidePrimaryActions
           />
+
+          <div className="card" style={{ marginBottom: 16, maxWidth: 420, padding: "14px 16px" }} data-testid="project-market-card">
+            <div className="field" style={{ marginBottom: 0 }}>
+              <span id="project-market-label">Рынок проекта</span>
+              <div className="row" style={{ gap: 8, marginTop: 6 }} role="group" aria-labelledby="project-market-label">
+                {PROJECT_MARKET_OPTIONS.map((option) => (
+                  <button
+                    key={option.id}
+                    type="button"
+                    className={"btn btn-sm" + (marketScope === option.id ? " btn-primary" : " btn-ghost")}
+                    aria-pressed={marketScope === option.id}
+                    disabled={marketSaving}
+                    onClick={() => changeMarketScope(option.id)}
+                  >
+                    {option.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <p className="muted" style={{ fontSize: 12, margin: "8px 0 0" }}>
+              {PROJECT_MARKET_HINT}
+            </p>
+          </div>
 
           <div className="card" style={{ marginBottom: 16, maxWidth: 420, padding: "14px 16px" }} data-testid="client-language-card">
             <label className="field" style={{ marginBottom: 0 }}>
@@ -1116,12 +1202,19 @@ export default function SpecEditorPage() {
                 disabled={!applyTplId}
                 onClick={async () => {
                   const tpl = sectionTemplates.find((t) => t.id === applyTplId);
-                  await actions.applySectionTemplate(project.id, {
-                    templateId: applyTplId,
-                    targetModule: tpl?.moduleName,
+                  const result = await runProjectMarketMutation({
+                    mutate: async () => {
+                      await actions.applySectionTemplate(project.id, {
+                        templateId: applyTplId,
+                        targetModule: tpl?.moduleName,
+                      });
+                      await actions.loadProject(project.id);
+                    },
+                    refreshAuthority: refreshProjectMarketAuthority,
+                    showError: error,
+                    fallbackMessage: "Не удалось вставить шаблон",
                   });
-                  await actions.loadProject(project.id);
-                  success(`Шаблон «${tpl?.name}» добавлен`);
+                  if (result.ok) success(`Шаблон «${tpl?.name}» добавлен`);
                 }}
               >
                 Вставить шаблон
@@ -1210,6 +1303,8 @@ export default function SpecEditorPage() {
             }}
             workspaceView={workspaceView}
             onModalOpenChange={setSpecModalOpen}
+            availableMaterials={availableMaterials}
+            refreshAvailableMaterials={refreshProjectMarketAuthority}
           />
         </div>
 
@@ -1446,11 +1541,30 @@ function SpecTab({
   registerApplySelection,
   workspaceView = "spec",
   onModalOpenChange,
+  availableMaterials = [],
+  refreshAvailableMaterials,
 }) {
   const { confirm, success, error } = useToast();
   const { state } = useStore();
+  // Global catalogue: still the resolver for every persisted row, including
+  // rows whose material is no longer selectable for this project's market.
   const materials = state.materials;
   const modules = state.modules;
+
+  /**
+   * Every project item-add goes through here so a market conflict can never
+   * surface as an unhandled rejection or an optimistic row.
+   */
+  const addProjectItem = async (item, { successMessage = "" } = {}) => {
+    const result = await runProjectMarketMutation({
+      mutate: () => actions.itemAdd(project.id, item),
+      refreshAuthority: refreshAvailableMaterials,
+      showError: error,
+      fallbackMessage: "Не удалось добавить позицию",
+    });
+    if (result.ok && successMessage) success(successMessage);
+    return result.ok;
+  };
   const stellageGroups = state.reference?.stellageGroups?.length
     ? state.reference.stellageGroups
     : STELLAGE_GROUPS;
@@ -1652,11 +1766,10 @@ function SpecTab({
         for (const id of ids) {
           const it = project.items.find((i) => i.id === id);
           if (!it) continue;
-          await actions.itemAdd(project.id, {
-            ...it,
-            module: target,
-            section: target,
-          });
+          // A copy is a new row, so the server treats it as a new material
+          // link and may reject a foreign one in a domestic project.
+          const copied = await addProjectItem({ ...it, module: target, section: target });
+          if (!copied) return;
         }
       } else {
         await actions.bulkPatchItems(project.id, { itemIds: ids, patch });
@@ -1669,8 +1782,8 @@ function SpecTab({
     }
   };
 
-  const addCustomItem = (module) => {
-    actions.itemAdd(project.id, {
+  const addCustomItem = (module) =>
+    addProjectItem({
       module,
       section: module,
       name: "Произвольная позиция",
@@ -1691,24 +1804,18 @@ function SpecTab({
       actualPrice: null,
       clientComment: "",
     });
-  };
 
   const addItemFromMaterial = async (module, mat) => {
-    try {
-      const sortOrder = (project.items || []).length;
-      const asManualDuplicate = Boolean(
-        findDuplicateMaterialInModule(project.items || [], mat.id, module),
-      );
-      const item = buildProjectItemFromMaterial(mat, module, {
-        sortOrder,
-        qty: 1,
-        asManualDuplicate,
-      });
-      await actions.itemAdd(project.id, item);
-      success(`Добавлено: ${mat.name}`);
-    } catch (e) {
-      error(e.message || "Не удалось добавить позицию");
-    }
+    const sortOrder = (project.items || []).length;
+    const asManualDuplicate = Boolean(
+      findDuplicateMaterialInModule(project.items || [], mat.id, module),
+    );
+    const item = buildProjectItemFromMaterial(mat, module, {
+      sortOrder,
+      qty: 1,
+      asManualDuplicate,
+    });
+    await addProjectItem(item, { successMessage: `Добавлено: ${mat.name}` });
   };
 
   const openAddItem = (module) => setAddMaterialModule(module);
@@ -1741,7 +1848,7 @@ function SpecTab({
       {addMaterialModule && (
         <AddMaterialToSpecModal
           module={addMaterialModule}
-          materials={materials}
+          materials={availableMaterials}
           existingItems={project.items}
           onClose={() => setAddMaterialModule(null)}
           onSelect={async (mat) => {
@@ -2279,7 +2386,7 @@ function SpecTab({
                         onDetails={() => setInspectedItemId(it.id)}
                         onRefresh={() => refreshFromBase([it.id], ["all"])}
                         onResetName={() => resetItemNameFromBase(it)}
-                        onDuplicate={() => actions.itemAdd(project.id, { ...it })}
+                        onDuplicate={() => addProjectItem({ ...it })}
                         onMove={(target) => patchItem(it.id, { module: target, section: target })}
                         onDelete={async () => {
                           if (await confirm({ title: "Удалить позицию?", message: it.name, confirmLabel: "Удалить" })) actions.itemDelete(project.id, it.id);
@@ -2454,7 +2561,7 @@ function SpecTab({
           onPatch={patchItem}
           onClose={closeInspector}
           onRefreshFromBase={(itemId) => refreshFromBase([itemId], ["all"])}
-          onDuplicate={(item) => actions.itemAdd(project.id, { ...item })}
+          onDuplicate={(item) => addProjectItem({ ...item })}
           onMove={(item, target) => patchItem(item.id, { module: target, section: target })}
           onDelete={async (item) => {
             const ok = await confirm({ title: "Удалить позицию?", message: item.name, confirmLabel: "Удалить" });

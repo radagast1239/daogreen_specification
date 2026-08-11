@@ -2,6 +2,8 @@ import React, { useEffect, useMemo, useState } from "react";
 import { api } from "../lib/api.js";
 import { IMPORT_KIND_LABELS } from "../../shared/importFromProject.js";
 import { useStore } from "../store/StoreContext.jsx";
+import { useToast } from "./Toast.jsx";
+import { runProjectMarketMutation } from "../lib/projectMarket.js";
 
 const QUICK_ACTIONS = [
   ["section", "Раздел из прошлого"],
@@ -36,11 +38,13 @@ export default function ImportFromProjectModal({
   projects,
   onClose,
   onImported,
+  onMarketConflict,
   initialKind = "section",
   initialModule = "",
   initialItemIds = [],
 }) {
   const { actions } = useStore();
+  const { error } = useToast();
   const [sourceProject, setSourceProject] = useState(null);
   const others = useMemo(
     () => (projects || []).filter((p) => p.id !== targetProjectId),
@@ -99,16 +103,24 @@ export default function ImportFromProjectModal({
   const apply = async () => {
     setApplying(true);
     try {
-      const res = await actions.importFromProject(targetProjectId, {
-        sourceProjectId: sourceId,
-        kind,
-        module: kind === "section" ? module : "",
-        itemIds: kind === "selected" ? initialItemIds : [],
-        targetModule: targetModule || module,
-        skipExisting: true,
+      const result = await runProjectMarketMutation({
+        mutate: async () => {
+          const res = await actions.importFromProject(targetProjectId, {
+            sourceProjectId: sourceId,
+            kind,
+            module: kind === "section" ? module : "",
+            itemIds: kind === "selected" ? initialItemIds : [],
+            targetModule: targetModule || module,
+            skipExisting: true,
+          });
+          await onImported?.(res);
+          return res;
+        },
+        refreshAuthority: onMarketConflict,
+        showError: error,
+        fallbackMessage: "Не удалось добавить позиции из проекта",
       });
-      onImported?.(res);
-      onClose();
+      if (result.ok) onClose();
     } finally {
       setApplying(false);
     }
