@@ -19,6 +19,9 @@ export const CATALOG_SCOPE_FILTERS = [
 
 export const CATALOG_SCOPE_OPTIONS = CATALOG_SCOPE_FILTERS.filter((f) => f.id !== "all");
 
+/** Literal supplier string. Never a suppliers-table row (M3 §13). */
+export const FOREIGN_DEFAULT_SUPPLIER = "Local supplier";
+
 export function catalogScopeLabel(scope) {
   return CATALOG_SCOPE_LABELS[materialCatalogScope({ catalogScope: scope })];
 }
@@ -33,15 +36,93 @@ export function matchesCatalogScopeFilter(material, filterId) {
   return materialCatalogScope(material) === filterId;
 }
 
-/** Selecting a catalogue in the editor. */
+/**
+ * English-first applies to NEW foreign materials and to materials that were
+ * already foreign when the editor opened.
+ *
+ * A legacy domestic record being flipped to foreign keeps the separate RU/EN
+ * workflow: its canonical RU name must not be pushed into the EN translation
+ * (M3 §8).
+ */
+export function isEnglishFirstMaterial(editing) {
+  if (materialCatalogScope(editing) !== MARKET_SCOPE_FOREIGN) return false;
+  if (!editing?.id) return true;
+  return materialCatalogScope({ catalogScope: editing.originalCatalogScope }) === MARKET_SCOPE_FOREIGN
+    && isValidMarketScope(editing.originalCatalogScope);
+}
+
+/**
+ * Selecting a catalogue in the editor. Supplier defaulting is limited to the
+ * NEW-material creation context and never overwrites an entered supplier.
+ */
 export function applyCatalogScopeSelection(editing, nextScope) {
-  return { ...editing, catalogScope: materialCatalogScope({ catalogScope: nextScope }) };
+  const scope = materialCatalogScope({ catalogScope: nextScope });
+  const next = { ...editing, catalogScope: scope };
+  const isNew = !editing?.id;
+  const supplierEmpty = !String(editing?.supplier || "").trim();
+  if (isNew && scope === MARKET_SCOPE_FOREIGN && supplierEmpty) {
+    next.supplier = FOREIGN_DEFAULT_SUPPLIER;
+  }
+  return next;
 }
 
 /** Editor draft for an existing material; remembers the persisted scope. */
 export function toMaterialEditDraft(material) {
   const scope = materialCatalogScope(material);
   return { ...material, catalogScope: scope, originalCatalogScope: scope };
+}
+
+function trimmed(value) {
+  return String(value || "").trim();
+}
+
+/**
+ * Single source of truth for what a material save sends.
+ *
+ * Returns the material payload plus the EN translation body (or null when the
+ * existing "only upsert if the admin typed something" rule applies).
+ */
+export function buildMaterialSavePayload(editing) {
+  const englishFirst = isEnglishFirstMaterial(editing);
+  const { originalCatalogScope: _ignored, ...rest } = editing || {};
+  const payload = { ...rest, catalogScope: materialCatalogScope(rest) };
+
+  if (!englishFirst) {
+    const hasTranslationInput =
+      rest.nameEn || rest.descriptionEn || rest.unitEn || rest.translationStatus;
+    return {
+      englishFirst,
+      payload,
+      translation: hasTranslationInput
+        ? {
+            locale: "en",
+            name: rest.nameEn || "",
+            description: rest.descriptionEn || "",
+            unit: rest.unitEn || "",
+            translationStatus: rest.translationStatus || "translated",
+            translatorNote: rest.translatorNote || "",
+          }
+        : null,
+    };
+  }
+
+  // English-first: the primary name/description are already English, so the EN
+  // translation mirrors them. sourceHash is left to the server, which derives it
+  // from the material row saved immediately before this upsert (M3 §19).
+  const name = trimmed(rest.name);
+  const description = trimmed(rest.clientNote);
+  return {
+    englishFirst,
+    payload: { ...payload, nameEn: name, descriptionEn: description, translationStatus: "translated" },
+    translation: {
+      locale: "en",
+      name,
+      description,
+      unit: trimmed(rest.unitEn),
+      translationStatus: "translated",
+      translatorNote: rest.translatorNote || "",
+    },
+  };
 }
 
 /**

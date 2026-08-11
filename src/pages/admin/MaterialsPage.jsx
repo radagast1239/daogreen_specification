@@ -60,8 +60,10 @@ import {
 import {
   CATALOG_SCOPE_FILTERS,
   CATALOG_SCOPE_OPTIONS,
+  buildMaterialSavePayload,
   applyCatalogScopeSelection,
   catalogScopeErrorMessage,
+  isEnglishFirstMaterial,
   materialScopeLabel,
   reconcileDraftAfterScopeConflict,
   toMaterialEditDraft,
@@ -323,22 +325,12 @@ export default function MaterialsPage() {
     const mods = normalizeMaterialModules(editing.modules ?? editing.module).filter((m) =>
       activeModules.includes(m)
     );
-    const { originalCatalogScope: _stored, ...draft } = patchMaterialFarmSections(
-      patchMaterialModules({ ...editing, defaultQty: 0, responsible: editing.responsible || "general" }, mods),
-      editing.farmSections ?? resolveMaterialFarmSections(editing)
+    const { payload, translation } = buildMaterialSavePayload(
+      patchMaterialFarmSections(
+        patchMaterialModules({ ...editing, defaultQty: 0, responsible: editing.responsible || "general" }, mods),
+        editing.farmSections ?? resolveMaterialFarmSections(editing)
+      )
     );
-    const payload = draft;
-    const translation =
-      editing.nameEn || editing.descriptionEn || editing.unitEn || editing.translationStatus
-        ? {
-            locale: "en",
-            name: editing.nameEn || "",
-            description: editing.descriptionEn || "",
-            unit: editing.unitEn || "",
-            translationStatus: editing.translationStatus || "translated",
-            translatorNote: editing.translatorNote || "",
-          }
-        : null;
 
     let savedId = payload.id;
     try {
@@ -401,6 +393,16 @@ export default function MaterialsPage() {
         Ссылка: m.link,
       }))
     );
+
+  // English-first editing applies to new foreign materials and to materials that
+  // were already foreign when the modal opened (M3 §6/§8).
+  const editingEnglishFirst = editing ? isEnglishFirstMaterial(editing) : false;
+  const storedEnDiverges =
+    editingEnglishFirst
+    && !!editing.id
+    && !!(editing.nameEn || editing.descriptionEn)
+    && (String(editing.nameEn || "").trim() !== String(editing.name || "").trim()
+      || String(editing.descriptionEn || "").trim() !== String(editing.clientNote || "").trim());
 
   return (
     <div className="materials-page">
@@ -735,13 +737,37 @@ export default function MaterialsPage() {
                   </select>
                 </div>
                 <div className="field">
-                  <label htmlFor="material-primary-name">Наименование *</label>
+                  <label htmlFor="material-primary-name">
+                    {editingEnglishFirst ? "Название / Name *" : "Наименование *"}
+                  </label>
                   <input
                     id="material-primary-name"
                     value={editing.name}
+                    placeholder={editingEnglishFirst ? "PPR Pipe PN20 25 mm" : undefined}
                     onChange={(e) => setEditing({ ...editing, name: e.target.value })}
                   />
+                  {editingEnglishFirst && (
+                    <p className="muted material-edit-hint">
+                      Материал каталога «За рубежом» ведётся на английском: это же название
+                      сохранится как английская версия.
+                    </p>
+                  )}
                 </div>
+                {editingEnglishFirst ? (
+                  <div className="card" style={{ padding: 12, marginBottom: 14, background: "var(--bg-light, #f7faf8)" }}>
+                    <strong style={{ fontSize: 13 }}>Английская версия</strong>
+                    <p className="muted" style={{ fontSize: 12, margin: "4px 0 0" }}>
+                      Заполняется автоматически из полей «Название / Name» и «Пояснение клиенту».
+                      Отдельно вводить английский текст не нужно.
+                    </p>
+                    {storedEnDiverges && (
+                      <p style={{ color: "var(--warn, #b8860b)", fontSize: 12, margin: "8px 0 0" }}>
+                        Сейчас в базе сохранена другая английская версия: «{editing.nameEn || "—"}».
+                        Она будет заменена текущими значениями при сохранении.
+                      </p>
+                    )}
+                  </div>
+                ) : (
                 <div className="card" style={{ padding: 12, marginBottom: 14, background: "var(--bg-light, #f7faf8)" }}>
                   <strong style={{ fontSize: 13 }}>Английская версия</strong>
                   <p className="muted" style={{ fontSize: 12, margin: "4px 0 10px" }}>
@@ -792,6 +818,7 @@ export default function MaterialsPage() {
                     </div>
                   </div>
                 </div>
+                )}
                 <div className="form-grid material-edit-pair">
                   <div className="field">
                     <label>Цена, ₽</label>
@@ -834,6 +861,11 @@ export default function MaterialsPage() {
                     <label>Поставщик</label>
                     <select value={editing.supplier || ""} onChange={(e) => setEditing({ ...editing, supplier: e.target.value })}>
                       <option value="">— не выбран —</option>
+                      {/* Plain supplier strings (e.g. the foreign default) are not
+                          suppliers-table rows, so keep the stored value selectable. */}
+                      {editing.supplier && !suppliers.some((s) => s.name === editing.supplier) && (
+                        <option value={editing.supplier}>{editing.supplier}</option>
+                      )}
                       {suppliers.map((s) => (
                         <option key={s.id} value={s.name}>{s.name}</option>
                       ))}
