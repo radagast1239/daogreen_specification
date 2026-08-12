@@ -271,6 +271,18 @@ export const api = {
     refreshItemsFromMaterialWithFallback(request, projectId, body, context),
   bulkPatchItems: (projectId, body) => bulkPatchItemsWithFallback(request, projectId, body),
   addItem: (projectId, item, expectedRevision) => request(`/api/projects/${projectId}/items`, { method: "POST", body: { ...item, expectedRevision } }),
+  /**
+   * Swap the material behind an existing row, keeping the row.
+   *
+   * Sends only the target id: the server reads the project market, the target's
+   * catalogue scope and its unit from the database. `allowUnitMismatch` is the
+   * admin's explicit answer to a MATERIAL_REPLACEMENT_UNIT_MISMATCH conflict.
+   */
+  replaceItemMaterial: (projectId, itemId, { materialId, allowUnitMismatch = false }, expectedRevision) =>
+    request(`/api/projects/${projectId}/items/${encodeURIComponent(itemId)}/material`, {
+      method: "PATCH",
+      body: { materialId, allowUnitMismatch, expectedRevision },
+    }),
   deleteItem: (projectId, itemId, expectedRevision) =>
     request(`/api/projects/${projectId}/items/${encodeURIComponent(itemId)}?expectedRevision=${encodeURIComponent(expectedRevision ?? projectRevisionCache.get(projectId) ?? "")}`, { method: "DELETE" }),
 

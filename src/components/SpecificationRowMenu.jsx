@@ -8,6 +8,7 @@ export default function SpecificationRowMenu({
   onDetails,
   onRefresh,
   onResetName,
+  onReplaceMaterial,
   onDuplicate,
   onMove,
   onDelete,
@@ -44,6 +45,9 @@ export default function SpecificationRowMenu({
         <button type="button" className="btn btn-sm btn-ghost" role="menuitem" onClick={() => run(onDetails)}>Подробнее</button>
         <button type="button" className="btn btn-sm btn-ghost" role="menuitem" disabled={!item.materialId} onClick={() => run(onRefresh)}>Обновить из базы</button>
         {showResetName && <button type="button" className="btn btn-sm btn-ghost" role="menuitem" onClick={() => run(onResetName)}>Вернуть название из базы</button>}
+        {/* Catalog-backed rows only: converting a manual row into a catalog row
+            has different semantics and stays out of scope for now. */}
+        {!!item.materialId && !!onReplaceMaterial && <button type="button" className="btn btn-sm btn-ghost" role="menuitem" onClick={() => run(onReplaceMaterial)}>Заменить материал</button>}
         <button type="button" className="btn btn-sm btn-ghost" role="menuitem" onClick={() => run(onDuplicate)}>Дублировать</button>
         <button type="button" className="btn btn-sm btn-ghost" role="menuitem" onClick={() => setMoving((value) => !value)}>Переместить</button>
         {moving && <select autoFocus aria-label="Раздел для перемещения строки" value={item.module || ""} onChange={(event) => event.target.value !== item.module && run(() => onMove?.(event.target.value))}>

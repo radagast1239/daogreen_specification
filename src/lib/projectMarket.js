@@ -106,11 +106,26 @@ export async function runProjectMarketMutation({
   refreshAuthority,
   showError,
   fallbackMessage = "Не удалось выполнить действие",
+  // Extra readable messages by error code for callers with their own conflicts.
+  // Deliberately does not trigger an availability refetch: only a market
+  // conflict means the picker's candidates went stale.
+  extraMessages = null,
+  // Codes intentionally handled by the caller's UI (for example a factual
+  // confirmation dialog). They are returned without a duplicate toast.
+  handledCodes = [],
 }) {
   try {
     return { ok: true, value: await mutate() };
   } catch (error) {
     const friendly = projectMarketErrorMessage(error);
+    if (handledCodes.includes(error?.code)) {
+      return { ok: false, error };
+    }
+    const extra = (!friendly && extraMessages) ? extraMessages[error?.code] || "" : "";
+    if (extra) {
+      showError?.(extra);
+      return { ok: false, error };
+    }
     if (friendly && refreshAuthority) {
       try {
         await refreshAuthority();

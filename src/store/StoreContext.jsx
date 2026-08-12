@@ -470,6 +470,19 @@ export function StoreProvider({ children }) {
         scheduleReleaseFlagsRefresh(projectId);
         return created;
       },
+      /**
+       * Replace the material of a persisted row. The server returns the whole
+       * updated item, so the row is refreshed from authoritative state rather
+       * than patched optimistically — the identity fields all move together.
+       */
+      async itemReplaceMaterial(projectId, itemId, { materialId, allowUnitMismatch = false } = {}) {
+        const updated = await runProjectWrite(projectId, (expectedRevision) =>
+          apiClient.replaceItemMaterial(projectId, itemId, { materialId, allowUnitMismatch }, expectedRevision)
+        );
+        dispatch({ type: "PROJECT_ITEM_UPDATE", projectId, itemId, item: updated });
+        scheduleReleaseFlagsRefresh(projectId);
+        return updated;
+      },
       async itemDelete(projectId, itemId) {
         await runProjectWrite(projectId, (expectedRevision) => apiClient.deleteItem(projectId, itemId, expectedRevision));
         dispatch({ type: "PROJECT_ITEM_REMOVE", projectId, itemId });

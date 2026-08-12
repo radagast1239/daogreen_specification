@@ -1,8 +1,10 @@
-import { resolveAdminItemSourceLabel } from "../../../shared/frameBomProjectItems.js";
+import { isFrameBomLine, resolveAdminItemSourceLabel } from "../../../shared/frameBomProjectItems.js";
 import { applyResidualFrameBomTwinRepair } from "../../frameConstructor/frameBomAddToProject.js";
 import { buildBuilderDraftPath, isDraftProject, resolveBuilderWizardStep } from "../../../shared/projectLifecycle.js";
 import SaveSectionTemplateModal from "../../components/SaveSectionTemplateModal.jsx";
 import AddMaterialToSpecModal from "../../components/AddMaterialToSpecModal.jsx";
+import ReplaceMaterialModal from "../../components/ReplaceMaterialModal.jsx";
+import { REPLACEMENT_ERROR_MESSAGES } from "../../../shared/materialReplacement.js";
 import { buildProjectItemFromMaterial, findDuplicateMaterialInModule } from "../../lib/addProjectItemFromMaterial.js";
 import { api } from "../../lib/api.js";
 import { useProjectAvailableMaterials } from "../../lib/useProjectAvailableMaterials.js";
@@ -1583,6 +1585,7 @@ function SpecTab({
   const [saveTplModule, setSaveTplModule] = useState(null);
   const [commentExpandId, setCommentExpandId] = useState(null);
   const [addMaterialModule, setAddMaterialModule] = useState(null);
+  const [replaceMaterialItemId, setReplaceMaterialItemId] = useState(null);
   const [columnPreset, setColumnPreset] = useState(DEFAULT_SPECIFICATION_COLUMN_PRESET);
   const [inspectedItemId, setInspectedItemId] = useState(null);
   const inspectorTriggerRefs = useRef(new Map());
@@ -1805,6 +1808,32 @@ function SpecTab({
       clientComment: "",
     });
 
+  const replaceMaterialItem = useMemo(
+    () => project.items.find((it) => it.id === replaceMaterialItemId) || null,
+    [project.items, replaceMaterialItemId],
+  );
+
+  /**
+   * Swap the material of one persisted row. Server-authoritative: a market or
+   * unit conflict is reported, never applied optimistically, and the row keeps
+   * its id so quantity and purchase state stay attached to it.
+   */
+  const replaceItemMaterial = async (material, { allowUnitMismatch = false } = {}) => {
+    const result = await runProjectMarketMutation({
+      mutate: () => actions.itemReplaceMaterial(project.id, replaceMaterialItemId, {
+        materialId: material.id,
+        allowUnitMismatch,
+      }),
+      refreshAuthority: refreshAvailableMaterials,
+      showError: error,
+      fallbackMessage: "Не удалось заменить материал",
+      extraMessages: REPLACEMENT_ERROR_MESSAGES,
+      handledCodes: ["MATERIAL_REPLACEMENT_UNIT_MISMATCH"],
+    });
+    if (result.ok) success(`Материал заменён: ${material.name}`);
+    return result;
+  };
+
   const addItemFromMaterial = async (module, mat) => {
     const sortOrder = (project.items || []).length;
     const asManualDuplicate = Boolean(
@@ -1861,6 +1890,14 @@ function SpecTab({
             setAddMaterialModule(null);
             addCustomItem(mod);
           }}
+        />
+      )}
+      {replaceMaterialItem && (
+        <ReplaceMaterialModal
+          item={replaceMaterialItem}
+          materials={availableMaterials}
+          onClose={() => setReplaceMaterialItemId(null)}
+          onReplace={replaceItemMaterial}
         />
       )}
       {!clientPreview && (
@@ -2386,6 +2423,7 @@ function SpecTab({
                         onDetails={() => setInspectedItemId(it.id)}
                         onRefresh={() => refreshFromBase([it.id], ["all"])}
                         onResetName={() => resetItemNameFromBase(it)}
+                        onReplaceMaterial={isFrameBomLine(it) ? undefined : () => setReplaceMaterialItemId(it.id)}
                         onDuplicate={() => addProjectItem({ ...it })}
                         onMove={(target) => patchItem(it.id, { module: target, section: target })}
                         onDelete={async () => {
