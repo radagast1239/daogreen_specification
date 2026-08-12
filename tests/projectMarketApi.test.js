@@ -99,14 +99,38 @@ describe("M4 project creation carries the market", () => {
   });
 
   it("creates a foreign project when the admin picks За рубежом", async () => {
-    const payload = buildNewProjectPayload({ name: "Foreign market", marketScope: "foreign" });
+    const payload = {
+      ...buildNewProjectPayload({ name: "Foreign market", marketScope: "foreign" }),
+      items: [line("create_f1", "F1")],
+    };
     expect(payload.marketScope).toBe("foreign");
     const created = await request("POST", "/api/projects", payload);
     expect(created.status).toBe(201);
     expect(created.body.marketScope).toBe("foreign");
+    expect(created.body.items).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: "create_f1", materialId: "F1" }),
+    ]));
     // survives a reload — not local-only state
     const reloaded = await request("GET", `/api/projects/${created.body.id}`);
     expect(reloaded.body.marketScope).toBe("foreign");
+    expect(reloaded.body.items).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: "create_f1", materialId: "F1" }),
+    ]));
+    expect(await availableMaterialIds(created.body.id)).toEqual(["D1", "D2", "F1", "F2"]);
+  });
+
+  it("rejects an adversarial foreign link in a domestic create atomically", async () => {
+    const before = db.prepare("SELECT COUNT(*) c FROM projects").get().c;
+    const rejected = await request("POST", "/api/projects", {
+      ...buildNewProjectPayload({ name: "Adversarial domestic", marketScope: "domestic" }),
+      items: [line("blocked_create_f1", "F1")],
+    });
+    expect(rejected).toMatchObject({
+      status: 409,
+      body: { code: "MATERIAL_NOT_AVAILABLE_FOR_PROJECT_MARKET" },
+    });
+    expect(db.prepare("SELECT COUNT(*) c FROM projects").get().c).toBe(before);
+    expect(db.prepare("SELECT COUNT(*) c FROM project_items WHERE id = ?").get("blocked_create_f1").c).toBe(0);
   });
 
   it("never infers a market from currency", async () => {

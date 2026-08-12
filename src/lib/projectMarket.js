@@ -2,6 +2,7 @@ import {
   MARKET_SCOPE_DOMESTIC,
   MARKET_SCOPE_FOREIGN,
   isValidMarketScope,
+  isMaterialAvailableForProject,
   materialCatalogScope,
   projectMarketScope,
 } from "../../shared/marketScope.js";
@@ -26,6 +27,20 @@ export function projectMarketLabel(project) {
 
 export function normalizeProjectMarket(value) {
   return isValidMarketScope(value) ? value : MARKET_SCOPE_DOMESTIC;
+}
+
+/**
+ * Candidate catalogue for a project that has not been persisted yet.
+ *
+ * This is intentionally frontend-only UX scoping. Once a project has an id,
+ * the M2 project-scoped endpoint remains authoritative. The shared M1 helper
+ * supplies the canonical domestic/foreign semantics, including domestic
+ * defaults for malformed project scope and legacy materials with no scope.
+ */
+export function filterMaterialsForDraftMarket(materials, marketScope) {
+  const draftProject = { marketScope: normalizeProjectMarket(marketScope) };
+  return (Array.isArray(materials) ? materials : [])
+    .filter((material) => isMaterialAvailableForProject(material, draftProject));
 }
 
 /**

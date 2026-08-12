@@ -10,6 +10,7 @@ import {
   MARKET_SCOPE_DOMESTIC,
   PROJECT_MARKET_HINT,
   PROJECT_MARKET_OPTIONS,
+  filterMaterialsForDraftMarket,
   normalizeProjectMarket,
 } from "../../lib/projectMarket.js";
 import SpecPickerTable, { countIncluded } from "../../components/SpecPickerTable.jsx";
@@ -280,15 +281,18 @@ export default function ProjectBuilderPage() {
     });
   }, [state.projects, loadedProjectId]);
 
-  // Market-scoped choices for the builder pickers. Falls back to the full
-  // catalogue only for an unsaved draft (no project row to scope against yet).
-  // A saved project shows no candidates until its authoritative scoped response
-  // arrives; it must never flash the global foreign catalogue in the meantime.
+  // Market-scoped choices for both builder pickers. A saved project waits for
+  // its authoritative M2 response. An unsaved draft has no project row yet, so
+  // its current form market only constrains the pre-create picker UX locally.
   const { materials: projectAvailableMaterials, ready: projectAvailableReady } =
     useProjectAvailableMaterials(loadedProject);
+  const draftPickableMaterials = useMemo(
+    () => filterMaterialsForDraftMarket(state.materials, form.marketScope),
+    [state.materials, form.marketScope]
+  );
   const builderPickableMaterials = loadedProject?.id
     ? (projectAvailableReady ? projectAvailableMaterials : [])
-    : null;
+    : draftPickableMaterials;
 
   useEffect(() => {
     const fromUrl = searchParams.get("step");

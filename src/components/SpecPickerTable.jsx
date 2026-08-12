@@ -98,6 +98,13 @@ export function countIncluded(lines) {
   return lines.filter((ln) => ln.included && (ln.materialId || ln.name?.trim())).length;
 }
 
+export function resolvePickableMaterials(materials, pickableMaterials) {
+  if (pickableMaterials === undefined) {
+    return Array.isArray(materials) ? materials : [];
+  }
+  return Array.isArray(pickableMaterials) ? pickableMaterials : [];
+}
+
 /** Строки без id ломают галочки и select группы — patchLine не находит строку */
 function ensureLineIds(lines) {
   let changed = false;
@@ -128,7 +135,7 @@ export default function SpecPickerTable({
    * `materials` on purpose — that one still resolves existing lines, including
    * rows whose material is no longer selectable.
    */
-  pickableMaterials = null,
+  pickableMaterials,
   catalogModule = "",
   farmSectionId = "",
   catalogLabel = "из базы",
@@ -210,8 +217,12 @@ export default function SpecPickerTable({
     [onChange, materials, catalogRefsOnly]
   );
 
-  /** Что вообще можно выбрать: список проекта, иначе вся база. */
-  const selectable = pickableMaterials || materials;
+  /**
+   * Что вообще можно выбрать. `undefined` сохраняет legacy/global поведение;
+   * переданный массив (включая пустой) является точным списком кандидатов.
+   * Некорректный explicit value fail-closed, а не открывает всю базу.
+   */
+  const selectable = resolvePickableMaterials(materials, pickableMaterials);
 
   /** Активные материалы базы; при catalogModule — только с этим модулем */
   const catalog = useMemo(() => {

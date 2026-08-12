@@ -6,12 +6,14 @@ import {
   countForeignLinkedItems,
   foreignItemsWarning,
   foreignLinkedItems,
+  filterMaterialsForDraftMarket,
   normalizeProjectMarket,
   projectMarketErrorMessage,
   projectMarketLabel,
   requiresForeignSwitchConfirmation,
   runProjectMarketMutation,
 } from "../src/lib/projectMarket.js";
+import { resolvePickableMaterials } from "../src/components/SpecPickerTable.jsx";
 
 const D1 = { id: "D1", catalogScope: "domestic" };
 const F1 = { id: "F1", catalogScope: "foreign" };
@@ -41,6 +43,50 @@ describe("M4 project market labels", () => {
     expect(PROJECT_MARKET_HINT).not.toMatch(/UAE|Dubai|Дубай|ОАЭ|AED|₽|курс|конверт/i);
     expect(PROJECT_MARKET_HINT).toContain("Россия");
     expect(PROJECT_MARKET_HINT).toContain("За рубежом");
+  });
+});
+
+describe("M4.1 unsaved /new picker scope", () => {
+  const globalMaterials = [
+    { ...D1, name: "Domestic D1", status: "active" },
+    { ...F1, name: "Foreign F1", status: "active" },
+    { ...LEGACY, name: "Legacy domestic", status: "active" },
+  ];
+  const ids = (materials) => materials.map((material) => material.id);
+
+  it("offers domestic and legacy-domestic materials only for the default / invalid draft", () => {
+    expect(ids(filterMaterialsForDraftMarket(globalMaterials, "domestic"))).toEqual(["D1", "L1"]);
+    expect(ids(filterMaterialsForDraftMarket(globalMaterials, undefined))).toEqual(["D1", "L1"]);
+    expect(ids(filterMaterialsForDraftMarket(globalMaterials, "malformed"))).toEqual(["D1", "L1"]);
+  });
+
+  it("offers both catalogues for an unsaved foreign draft", () => {
+    expect(ids(filterMaterialsForDraftMarket(globalMaterials, "foreign"))).toEqual(["D1", "F1", "L1"]);
+  });
+
+  it("follows live domestic → foreign → domestic draft toggles without stale candidates", () => {
+    expect(ids(filterMaterialsForDraftMarket(globalMaterials, "domestic"))).not.toContain("F1");
+    expect(ids(filterMaterialsForDraftMarket(globalMaterials, "foreign"))).toContain("F1");
+    expect(ids(filterMaterialsForDraftMarket(globalMaterials, "domestic"))).not.toContain("F1");
+  });
+
+  it("does not mutate or narrow the global material store", () => {
+    const before = structuredClone(globalMaterials);
+    filterMaterialsForDraftMarket(globalMaterials, "domestic");
+    filterMaterialsForDraftMarket(globalMaterials, "foreign");
+    expect(globalMaterials).toEqual(before);
+    expect(ids(globalMaterials)).toContain("F1");
+  });
+
+  it("treats an explicit empty candidate list as authoritative", () => {
+    expect(resolvePickableMaterials(globalMaterials, [])).toEqual([]);
+    const pickerSource = fs.readFileSync("src/components/SpecPickerTable.jsx", "utf8");
+    expect(pickerSource).not.toContain("pickableMaterials || materials");
+  });
+
+  it("uses the global list only when the separate candidate prop is omitted", () => {
+    expect(resolvePickableMaterials(globalMaterials, undefined)).toBe(globalMaterials);
+    expect(resolvePickableMaterials(globalMaterials, null)).toEqual([]);
   });
 });
 
@@ -152,11 +198,20 @@ describe("M4 UI wiring contracts", () => {
 
   it("keeps persisted resolution global and new choices explicitly project-scoped", () => {
     expect(picker).toContain("pickableMaterials");
-    expect(picker).toContain("const selectable = pickableMaterials || materials");
+    expect(picker).toContain("resolvePickableMaterials(materials, pickableMaterials)");
+    expect(picker).toContain("pickableMaterials === undefined");
     expect(builder).toContain("materials={state.materials}");
-    expect(builder).toContain("pickableMaterials={builderPickableMaterials}");
+    expect(builder.match(/pickableMaterials=\{builderPickableMaterials\}/g)).toHaveLength(2);
     expect(editor).toContain("materials={availableMaterials}");
     expect(editor).toContain("const materials = state.materials");
+  });
+
+  it("uses draft-local filtering only before create and saved M2 authority after create", () => {
+    expect(builder).toContain("filterMaterialsForDraftMarket(state.materials, form.marketScope)");
+    expect(builder).toMatch(
+      /const builderPickableMaterials = loadedProject\?\.id\s*\? \(projectAvailableReady \? projectAvailableMaterials : \[\]\)\s*:\s*draftPickableMaterials/,
+    );
+    expect(builder).not.toMatch(/loadedProject\?\.id[\s\S]{0,160}: null/);
   });
 
   it("does not flash the global catalogue while a saved Builder project is loading availability", () => {
@@ -169,6 +224,12 @@ describe("M4 UI wiring contracts", () => {
     const method = api.slice(api.indexOf("getProjectAvailableMaterials:"), api.indexOf("getMaterialTranslationCoverage:"));
     expect(method).toContain("/available-materials");
     expect(method).not.toMatch(/marketScope|catalogScopes|allowedScopes/);
+    const unsavedBranch = availabilityHook.slice(
+      availabilityHook.indexOf("if (!projectId)"),
+      availabilityHook.indexOf("const seq = requestSeq.current + 1"),
+    );
+    expect(unsavedBranch).toContain("return Promise.resolve([])");
+    expect(unsavedBranch).not.toContain("getProjectAvailableMaterials");
   });
 
   it("wires the market selector into the real /new builder route", () => {
