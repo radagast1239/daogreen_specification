@@ -14,6 +14,8 @@ import {
   runProjectMarketMutation,
 } from "../src/lib/projectMarket.js";
 import { resolvePickableMaterials } from "../src/components/SpecPickerTable.jsx";
+import { buildNewProjectPayload } from "../shared/projectCreation.js";
+import { buildProjectFromBuilder } from "../src/lib/projectBuilder.js";
 
 const D1 = { id: "D1", catalogScope: "domestic" };
 const F1 = { id: "F1", catalogScope: "foreign" };
@@ -200,7 +202,9 @@ describe("M4 UI wiring contracts", () => {
     expect(picker).toContain("pickableMaterials");
     expect(picker).toContain("resolvePickableMaterials(materials, pickableMaterials)");
     expect(picker).toContain("pickableMaterials === undefined");
-    expect(builder).toContain("materials={state.materials}");
+    // Per-surface wiring is asserted individually in
+    // "M4 Builder picker surfaces" below — a repo-wide toContain() would be
+    // satisfied by one picker while the other silently regressed.
     expect(builder.match(/pickableMaterials=\{builderPickableMaterials\}/g)).toHaveLength(2);
     expect(editor).toContain("materials={availableMaterials}");
     expect(editor).toContain("const materials = state.materials");
@@ -248,5 +252,189 @@ describe("M4 UI wiring contracts", () => {
     expect(editor).toMatch(/actions\.applySectionTemplate[\s\S]*runProjectMarketMutation|runProjectMarketMutation[\s\S]*actions\.applySectionTemplate/);
     expect(importer).toContain("runProjectMarketMutation");
     expect(importer).toContain("actions.importFromProject");
+  });
+});
+
+/**
+ * The Builder renders TWO independent picker surfaces (the draft/stellage
+ * picker and the farm-section picker). Both must obey the same two-list
+ * contract, so each call site is asserted on its own: a whole-file
+ * `toContain("materials={state.materials}")` stays green while one surface
+ * regresses, because the other occurrence still satisfies it.
+ */
+describe("M4 Builder picker surfaces", () => {
+  const builder = fs.readFileSync(
+    new URL("../src/pages/admin/ProjectBuilderPage.jsx", import.meta.url),
+    "utf8",
+  );
+
+  /** Each `<SpecPickerTable … />` element in source order. */
+  function pickerCallSites(source) {
+    const sites = [];
+    let from = 0;
+    for (;;) {
+      const start = source.indexOf("<SpecPickerTable", from);
+      if (start === -1) break;
+      const end = source.indexOf("/>", start);
+      expect(end, "unterminated <SpecPickerTable ...> element").toBeGreaterThan(start);
+      sites.push(source.slice(start, end + 2));
+      from = end + 2;
+    }
+    return sites;
+  }
+
+  /** Exact JSX expression bound to a prop, e.g. materials={state.materials}. */
+  function propExpression(site, prop) {
+    const match = site.match(new RegExp(`\\b${prop}=\\{([^}\\n]*)\\}`));
+    return match ? match[1].trim() : null;
+  }
+
+  const sites = pickerCallSites(builder);
+
+  it("renders exactly the two known Builder picker surfaces", () => {
+    expect(sites).toHaveLength(2);
+    // Identify them so a failure names the surface that regressed.
+    expect(sites[0]).toContain('catalogLabel="позицию"');
+    expect(sites[1]).toContain('catalogLabel="материал"');
+  });
+
+  const SURFACES = [
+    [0, "draft/stellage picker", 'catalogLabel="позицию"'],
+    [1, "farm-section picker", 'catalogLabel="материал"'],
+  ];
+
+  it.each(SURFACES)(
+    "picker #%i (%s) resolves persisted lines from the GLOBAL store",
+    (index, _name, marker) => {
+      const site = sites[index];
+      expect(site).toContain(marker);
+      // Resolution must be the global catalogue verbatim — not the scoped list,
+      // which would stop a persisted foreign row from rendering at all.
+      expect(propExpression(site, "materials")).toBe("state.materials");
+    },
+  );
+
+  it.each(SURFACES)(
+    "picker #%i (%s) offers NEW choices only from the project-scoped list",
+    (index, _name, marker) => {
+      const site = sites[index];
+      expect(site).toContain(marker);
+      expect(propExpression(site, "pickableMaterials")).toBe("builderPickableMaterials");
+    },
+  );
+
+  it("never lets a picker resolve persisted lines from the scoped candidate list", () => {
+    for (const site of sites) {
+      expect(propExpression(site, "materials")).not.toBe("builderPickableMaterials");
+      expect(propExpression(site, "materials")).not.toBe("projectAvailableMaterials");
+      expect(propExpression(site, "materials")).not.toBe("draftPickableMaterials");
+    }
+  });
+
+  it("keeps the two lists distinct at every surface", () => {
+    for (const site of sites) {
+      const resolution = propExpression(site, "materials");
+      const selection = propExpression(site, "pickableMaterials");
+      expect(resolution).toBeTruthy();
+      expect(selection).toBeTruthy();
+      expect(resolution).not.toBe(selection);
+    }
+  });
+});
+
+/**
+ * Market is an availability axis only. It must never imply, default or rewrite
+ * a currency, and changing one must leave the other byte-identical.
+ *
+ * Both creation helpers are covered: `buildNewProjectPayload` (shared create
+ * helper) and `buildProjectFromBuilder`, which is what the routed `/new`
+ * Builder actually sends.
+ */
+describe("M4 market and currency stay independent", () => {
+  const buildFromBuilder = (form) =>
+    buildProjectFromBuilder({ form, stellages: [], farmSections: [], materials: [], rooms: [] });
+
+  const HELPERS = [
+    ["buildNewProjectPayload", (form) => buildNewProjectPayload({ name: "n", client: "c", ...form })],
+    ["buildProjectFromBuilder (/new route)", (form) => buildFromBuilder({ name: "n", client: "c", ...form })],
+  ];
+
+  describe.each(HELPERS)("%s", (_label, build) => {
+    it("A. foreign + RUB stays foreign + RUB", () => {
+      const out = build({ marketScope: "foreign", currency: "RUB", currencyCode: "RUB" });
+      expect(out.marketScope).toBe("foreign");
+      expect(out.currency).toBe("RUB");
+      expect(out.currencyCode).toBe("RUB");
+    });
+
+    it("B. foreign + AED stays foreign + AED", () => {
+      const out = build({ marketScope: "foreign", currency: "AED", currencyCode: "AED" });
+      expect(out.marketScope).toBe("foreign");
+      expect(out.currency).toBe("AED");
+      expect(out.currencyCode).toBe("AED");
+    });
+
+    it("C. domestic + AED stays domestic + AED", () => {
+      const out = build({ marketScope: "domestic", currency: "AED", currencyCode: "AED" });
+      expect(out.marketScope).toBe("domestic");
+      expect(out.currency).toBe("AED");
+      expect(out.currencyCode).toBe("AED");
+    });
+
+    it("D. switching ONLY the market domestic -> foreign leaves the currency at RUB", () => {
+      const form = { currency: "RUB", currencyCode: "RUB" };
+      const before = build({ ...form, marketScope: "domestic" });
+      const after = build({ ...form, marketScope: "foreign" });
+      expect(before.marketScope).toBe("domestic");
+      expect(after.marketScope).toBe("foreign");
+      expect(after.currency).toBe("RUB");
+      expect(after.currencyCode).toBe("RUB");
+      // Nothing but the market may move.
+      expect({ ...after, marketScope: null }).toEqual({ ...before, marketScope: null });
+    });
+
+    it("E. switching ONLY the market foreign -> domestic leaves the currency at RUB", () => {
+      const form = { currency: "RUB", currencyCode: "RUB" };
+      const before = build({ ...form, marketScope: "foreign" });
+      const after = build({ ...form, marketScope: "domestic" });
+      expect(before.marketScope).toBe("foreign");
+      expect(after.marketScope).toBe("domestic");
+      expect(after.currency).toBe("RUB");
+      expect(after.currencyCode).toBe("RUB");
+      expect({ ...after, marketScope: null }).toEqual({ ...before, marketScope: null });
+    });
+
+    it("never derives AED (or any currency) from a foreign market", () => {
+      const defaulted = build({ marketScope: "foreign" });
+      expect(String(defaulted.currency ?? "")).not.toBe("AED");
+      expect(String(defaulted.currencyCode ?? "")).not.toBe("AED");
+      // and the default is whatever the domestic default is — market-invariant
+      expect(defaulted.currency).toEqual(build({ marketScope: "domestic" }).currency);
+      expect(defaulted.currencyCode).toEqual(build({ marketScope: "domestic" }).currencyCode);
+    });
+
+    it("never derives a market from the currency", () => {
+      // A foreign-looking currency must never promote the project to the
+      // foreign catalogue. (Only the shared create helper defaults an absent
+      // market to domestic; the Builder spreads the form verbatim, whose
+      // marketScope is always seeded, and the server defaults absent->domestic.)
+      expect(build({ currency: "AED", currencyCode: "AED" }).marketScope).not.toBe("foreign");
+      expect(build({ currency: "RUB", currencyCode: "RUB" }).marketScope).not.toBe("foreign");
+    });
+
+    it("performs no FX conversion when the market changes", () => {
+      const priced = { currency: "AED", currencyCode: "AED", area: 10, height: 3 };
+      const dom = build({ ...priced, marketScope: "domestic" });
+      const frn = build({ ...priced, marketScope: "foreign" });
+      expect(frn.currency).toBe(dom.currency);
+      expect(frn.currencyCode).toBe(dom.currencyCode);
+      expect(frn.area).toBe(dom.area);
+    });
+  });
+
+  it("shared create helper defaults an absent market to domestic, whatever the currency", () => {
+    expect(buildNewProjectPayload({ name: "n", client: "c" }).marketScope).toBe("domestic");
+    expect(buildNewProjectPayload({ name: "n", client: "c", currency: "AED", currencyCode: "AED" }).marketScope)
+      .toBe("domestic");
   });
 });
