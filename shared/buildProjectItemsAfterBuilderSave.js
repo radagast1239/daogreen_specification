@@ -6,7 +6,9 @@
 import {
   classifyProjectItemOwnership,
   builderProjectItemLogicalKey,
+  isMaterialOverridden,
   itemBelongsToActiveStellage,
+  MATERIAL_IDENTITY_FIELD_KEYS,
   PROJECT_ITEM_OWNERSHIP,
   PROJECT_OWNED_FIELD_KEYS,
   projectItemHasAdminActivity,
@@ -65,14 +67,21 @@ const BUILDER_REWRITE_FIELD_KEYS = new Set([
  */
 function mergeProjectOwnedFields(existing, generated) {
   const merged = { ...existing };
+  // An explicitly replaced material is the admin's choice: regeneration keeps
+  // the whole catalogue-identity group so the row never ends up with a new
+  // material id beside the previous material's unit/category/photo. Quantity
+  // and geometry stay builder-owned — M5 replaces identity, not the formula.
+  const materialOverridden = isMaterialOverridden(existing);
   for (const [key, val] of Object.entries(generated || {})) {
     if (key === "id") continue;
     if (PROJECT_OWNED_FIELD_KEYS.includes(key) && !BUILDER_REWRITE_FIELD_KEYS.has(key)) {
       continue;
     }
+    if (materialOverridden && MATERIAL_IDENTITY_FIELD_KEYS.includes(key)) continue;
     if (val !== undefined) merged[key] = val;
   }
   for (const key of BUILDER_REWRITE_FIELD_KEYS) {
+    if (materialOverridden && MATERIAL_IDENTITY_FIELD_KEYS.includes(key)) continue;
     if (generated?.[key] !== undefined) merged[key] = generated[key];
   }
   if (generated?.included !== undefined && generated.includedInProject === undefined) {

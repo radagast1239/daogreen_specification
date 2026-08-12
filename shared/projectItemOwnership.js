@@ -230,6 +230,47 @@ export const PROJECT_OWNED_FIELD_KEYS = [
   "clientSubsection",
 ];
 
+/**
+ * True when the admin explicitly replaced this row's material.
+ *
+ * Read strictly from the persisted flag — never inferred from
+ * `existing.materialId !== generated.materialId`, which cannot tell a user
+ * replacement apart from the canonical catalogue line changing material.
+ *
+ * @param {object} item
+ * @returns {boolean}
+ */
+export function isMaterialOverridden(item) {
+  return Boolean(item?.materialOverridden ?? item?.material_overridden);
+}
+
+/**
+ * Catalogue identity of a row: the fields that must move together so a
+ * replaced row never mixes a new material id with the previous material's
+ * unit/category/photo. Kept separate from PROJECT_OWNED_FIELD_KEYS because
+ * these are material-owned for ordinary rows and only become row-owned once
+ * the admin has explicitly chosen the material.
+ */
+export const MATERIAL_IDENTITY_FIELD_KEYS = [
+  "materialId",
+  "materialOverridden",
+  "name",
+  "nameOverridden",
+  "name_overridden",
+  "nameEn",
+  "unit",
+  "unitEn",
+  "category",
+  "subcategory",
+  "supplier",
+  "link",
+  "linkAlt",
+  "photoUrl",
+  "imageUrl",
+  "clientSection",
+  "clientSubsection",
+];
+
 /** True when a generated builder line carries meaningful SpecEditor / procurement activity.
  * Visibility-only hide flags are NOT enough to preserve a removed generated row forever.
  * Catalog supplier / default responsible alone also do not count (would create ghosts).

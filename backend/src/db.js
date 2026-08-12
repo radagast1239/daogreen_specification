@@ -163,7 +163,10 @@ export function initDb() {
       actual_price REAL,
       client_comment TEXT DEFAULT '',
       sort_order INTEGER NOT NULL DEFAULT 0,
-      responsible TEXT DEFAULT 'general'
+      responsible TEXT DEFAULT 'general',
+      -- 1 only when the admin explicitly replaced this row's material. Canonical
+      -- Builder/Planner regeneration must then keep the chosen material identity.
+      material_overridden INTEGER NOT NULL DEFAULT 0
     );
 
     CREATE INDEX IF NOT EXISTS idx_items_project ON project_items(project_id);
@@ -300,6 +303,10 @@ function migrateDb() {
   addCol("project_items", "source_type", "TEXT DEFAULT ''");
   addCol("project_items", "source_key", "TEXT DEFAULT ''");
   addCol("project_items", "source_object_ids", "TEXT NOT NULL DEFAULT '[]'");
+  // Durable record of an explicit admin material replacement. Additive with a
+  // 0 default: existing rows are "canonical-owned", which is exactly their
+  // current meaning, so no backfill UPDATE is needed.
+  addCol("project_items", "material_overridden", "INTEGER NOT NULL DEFAULT 0");
   addCol("projects", "planner_plan", "TEXT NOT NULL DEFAULT '{}'");
   addCol("projects", "planner_sync_at", "TEXT DEFAULT ''");
   // Technical optimistic-lock revision. Adding the column is non-destructive:
@@ -519,6 +526,7 @@ export function rowToItem(row) {
   return normalizeItemFlags({
     id: row.id,
     materialId: row.material_id,
+    materialOverridden: !!row.material_overridden,
     module: row.module,
     section: row.section,
     name: row.name,
