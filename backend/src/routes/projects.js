@@ -95,6 +95,10 @@ import {
   sendMaterialAvailabilityError,
 } from "../services/materialAvailability.js";
 import {
+  MaterialReplacementError,
+  planMaterialReplacement,
+} from "../services/materialReplacement.js";
+import {
   buildClientProjectFromRelease,
   buildHistoricalClientPreview,
   buildReleaseSnapshotJson,
@@ -255,7 +259,7 @@ function revisionErrorResponse(res, error) {
 
 const INSERT_ITEM = db.prepare(`
   INSERT INTO project_items (
-    id, project_id, material_id, module, section, name, name_overridden, unit, category,
+    id, project_id, material_id, material_overridden, module, section, name, name_overridden, unit, category,
     supplier, link, link_alt, photo_url, client_note, tech_note,
     qty, price, vat_rate, visible, approved, enabled, needs_approval,
     status, actual_price, client_comment, sort_order, responsible,
@@ -265,7 +269,7 @@ const INSERT_ITEM = db.prepare(`
     replacement_comment, replacement_proposed_at, source, source_type, source_key, source_object_ids,
     name_en, description_en, unit_en
   ) VALUES (
-    @id, @project_id, @material_id, @module, @section, @name, @name_overridden, @unit, @category,
+    @id, @project_id, @material_id, @material_overridden, @module, @section, @name, @name_overridden, @unit, @category,
     @supplier, @link, @link_alt, @photo_url, @client_note, @tech_note,
     @qty, @price, @vat_rate, @visible, @approved, @enabled, @needs_approval,
     @status, @actual_price, @client_comment, @sort_order, @responsible,
@@ -299,7 +303,24 @@ const UPDATE_ITEM = db.prepare(`
   WHERE id=@id AND project_id=@project_id
 `);
 
-function itemToParams(it, projectId) {
+/**
+ * M5 — swap only the catalogue identity of an existing row, in place.
+ *
+ * Deliberately narrow: no qty, price, actualPrice, status, comment, placement
+ * or lineage column appears here, so an explicit replacement cannot disturb
+ * project-owned state, and the row keeps its primary key.
+ */
+const REPLACE_ITEM_MATERIAL = db.prepare(`
+  UPDATE project_items SET
+    material_id=@material_id, material_overridden=1,
+    name=@name, name_overridden=0, name_en=@name_en,
+    unit=@unit, unit_en=@unit_en, category=@category, subcategory=@subcategory,
+    supplier=@supplier, link=@link, link_alt=@link_alt, photo_url=@photo_url,
+    client_section=@client_section, client_subsection=@client_subsection
+  WHERE id=@id AND project_id=@project_id
+`);
+
+function itemToParams(it, projectId, { materialOverridden = false } = {}) {
   const normalized = normalizeItemFlags(it);
   const flags = itemFlagsToDb(normalized);
   const cuts = normalizePipeCuts(normalized.pipeCuts ?? resolvePipeCuts(normalized));
@@ -322,6 +343,9 @@ function itemToParams(it, projectId) {
     id: normalized.id,
     project_id: projectId,
     material_id: normalized.materialId || null,
+    // Server-owned: callers must supply an authoritative persisted/server-derived
+    // value. The browser DTO is deliberately never persistence authority.
+    material_overridden: materialOverridden ? 1 : 0,
     module: normalized.module,
     section: normalized.section || normalized.module,
     name: normalized.name,
@@ -397,6 +421,15 @@ export function saveItemsWithin(projectId, items, options = {}) {
   });
   const list = Array.isArray(items) ? items : [];
   const previousMaterialByItemId = projectMaterialLinkSnapshot(projectId);
+  // Capture ownership before DELETE. Existing rows keep the stored flag even
+  // when a stale/hostile DTO omits, clears or forges it. A new ordinary row is
+  // always 0; only explicitly trusted server-derived clone/import rows may
+  // carry a legitimate flag into a newly created relationship.
+  const previousOverrideByItemId = new Map(
+    db.prepare("SELECT id, material_overridden FROM project_items WHERE project_id = ?")
+      .all(projectId)
+      .map((row) => [String(row.id), Boolean(row.material_overridden)]),
+  );
   assertProjectMaterialLinksAvailable({
     projectId,
     project: options.project || null,
@@ -408,7 +441,11 @@ export function saveItemsWithin(projectId, items, options = {}) {
   db.prepare("DELETE FROM project_items WHERE project_id = ?").run(projectId);
   let inserted = 0;
   for (const it of list) {
-    INSERT_ITEM.run(itemToParams(it, projectId));
+    const itemId = String(it?.id || "");
+    const materialOverridden = previousOverrideByItemId.has(itemId)
+      ? previousOverrideByItemId.get(itemId)
+      : options.preserveServerOwnedOverrides === true && Boolean(it?.materialOverridden);
+    INSERT_ITEM.run(itemToParams(it, projectId, { materialOverridden }));
     inserted += 1;
   }
   if (inserted !== list.length) {
@@ -444,7 +481,16 @@ export function saveItemsAppend(projectId, items, options = {}) {
       .get(projectId)?.m || 0;
     let order = maxSort + 1;
     for (const it of list) {
-      const row = itemToParams({ ...it, sortOrder: it.sortOrder ?? order++ }, projectId);
+      const row = itemToParams(
+        { ...it, sortOrder: it.sortOrder ?? order++ },
+        projectId,
+        {
+          // Append creates new relationships. Only callers holding rows read
+          // from an authoritative source project may preserve ownership.
+          materialOverridden:
+            options.preserveServerOwnedOverrides === true && Boolean(it?.materialOverridden),
+        },
+      );
       INSERT_ITEM.run(row);
     }
     touchProject(projectId);
@@ -513,7 +559,10 @@ function projectUpdateRow(p) {
 
 function updateItemParams(it, projectId) {
   const p = itemToParams(it, projectId);
-  const { material_id, sort_order, ...update } = p;
+  // material_id and material_overridden are deliberately not writable here: the
+  // material identity of a persisted row changes only through the explicit
+  // replacement route, so no ordinary PATCH can forge an override.
+  const { material_id, material_overridden, sort_order, ...update } = p;
   return update;
 }
 
@@ -583,6 +632,7 @@ export function createProject(body, {
     saveItemsWithin(id, items, {
       project,
       preservePersistedCloneLinks,
+      preserveServerOwnedOverrides: preservePersistedCloneLinks,
       operation: preservePersistedCloneLinks ? "project_clone" : "project_create",
     });
   })();
@@ -885,6 +935,8 @@ export function importToProject(targetId, body = {}) {
     project: target,
     operation: "import_from_project",
     availabilityPrevalidated: true,
+    // `cloned` came from source rows loaded by this server, not browser JSON.
+    preserveServerOwnedOverrides: true,
   });
   logProjectEvent({
     projectId: targetId,
@@ -1044,7 +1096,21 @@ function createVersionRecord(projectId, project, {
   });
   publicationCheckpoint("after_documents_pinned");
   // Hash/read assets before the version-row write.
-  const payload = prepareReleaseSnapshotPayload(project, {
+  // `material_overridden` is internal reconciliation metadata. Release/PDF/
+  // Excel/client consumers historically receive item objects, so enforce the
+  // public DTO boundary before any snapshot builder gets a chance to spread it.
+  const publicReleaseProject = {
+    ...project,
+    items: (project.items || []).map((item) => {
+      const {
+        materialOverridden: _materialOverridden,
+        material_overridden: _material_overridden,
+        ...publicItem
+      } = item || {};
+      return publicItem;
+    }),
+  };
+  const payload = prepareReleaseSnapshotPayload(publicReleaseProject, {
     documentManifest,
     projectMeta: { versionNumber: nextVersionNumber },
   });
@@ -1911,6 +1977,78 @@ api.patch("/:id/items/:itemId", (req, res) => {
   if (!changed?.value) return res.status(404).json({ error: "Not found" });
   res.json({ ...changed.value, revision: changed.revision });
   } catch (e) { if (!revisionErrorResponse(res, e)) res.status(400).json({ error: e.message, code: e.code }); }
+});
+
+/**
+ * M5 — replace the material behind an existing project item.
+ *
+ * Separate from the generic item PATCH on purpose: that route may never accept
+ * a material id, so every material change on a persisted row is explicit and
+ * auditable. Runs inside the ordinary revision transaction, so a failed
+ * validation leaves the row exactly as it was.
+ *
+ * A request naming the material the row already has is a safe no-op: nothing is
+ * rewritten and any existing override is left as-is. The revision still
+ * advances, matching every other accepted mutation on this API.
+ */
+api.patch("/:id/items/:itemId/material", (req, res) => {
+  try {
+    const changed = mutateWithRevision(req.params.id, req.body?.expectedRevision, () => {
+      const p = loadProject(req.params.id);
+      if (!p) return null;
+      const before = p.items.find((i) => i.id === req.params.itemId);
+      if (!before) return null;
+      const plan = planMaterialReplacement({
+        project: p,
+        item: before,
+        materialId: req.body?.materialId,
+        allowUnitMismatch: req.body?.allowUnitMismatch === true,
+      });
+      if (plan.noop) return before;
+      REPLACE_ITEM_MATERIAL.run({
+        id: before.id,
+        project_id: req.params.id,
+        material_id: plan.patch.materialId,
+        name: plan.patch.name,
+        name_en: plan.patch.nameEn,
+        unit: plan.patch.unit,
+        unit_en: plan.patch.unitEn,
+        category: plan.patch.category,
+        subcategory: plan.patch.subcategory,
+        supplier: plan.patch.supplier,
+        link: plan.patch.link,
+        link_alt: plan.patch.linkAlt,
+        photo_url: plan.patch.photoUrl,
+        client_section: plan.patch.clientSection,
+        client_subsection: plan.patch.clientSubsection,
+      });
+      touchProject(req.params.id);
+      const after = loadProject(req.params.id).items.find((i) => i.id === before.id);
+      logItemPatch({
+        projectId: req.params.id,
+        itemId: before.id,
+        itemName: after?.name || before.name,
+        actor: "admin",
+        before,
+        patch: { materialId: plan.patch.materialId, materialOverridden: true },
+      });
+      return after;
+    });
+    if (!changed?.value) return res.status(404).json({ error: "Not found" });
+    res.json({ ...changed.value, revision: changed.revision });
+  } catch (e) {
+    if (revisionErrorResponse(res, e)) return;
+    if (sendMaterialAvailabilityError(res, e)) return;
+    if (e instanceof MaterialReplacementError) {
+      return res.status(e.status).json({
+        error: e.code,
+        code: e.code,
+        message: e.message,
+        ...(e.oldUnit !== undefined ? { oldUnit: e.oldUnit, newUnit: e.newUnit } : {}),
+      });
+    }
+    return res.status(400).json({ error: e.message, code: e.code });
+  }
 });
 
 api.post("/:id/items/:itemId/replacement-review", reviewItemReplacement);
