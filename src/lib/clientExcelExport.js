@@ -1,7 +1,7 @@
 import * as XLSX from "xlsx";
 import { unzipSync, zipSync, strToU8, strFromU8 } from "fflate";
 import { buildClientPurchaseMergedRows, formatQty, groupBy } from "../store/helpers.js";
-import { lineGross, isBoughtStatus } from "./itemHelpers.js";
+import { lineGross } from "./itemHelpers.js";
 import { rowsForResponsibleRole } from "./responsibleResolve.js";
 import { getClientSections } from "../../shared/clientSections.js";
 import {
@@ -11,7 +11,13 @@ import {
   formatClientUnitPrice,
   resolveClientPurchaseStatusLabel,
 } from "../../shared/clientPurchaseRows.js";
-import { excelCurrencyNumFmt, formatMoneyAmount, roundMoney } from "../../shared/moneyCalc.js";
+import {
+  calculatePurchaseSummary,
+  excelCurrencyNumFmt,
+  formatMoneyAmount,
+  roundMoney,
+} from "../../shared/moneyCalc.js";
+import { actualPurchaseTotal, publishedPlannedTotal } from "../../shared/publishedPurchaseTotals.js";
 import { excelCellText, safeExcelHyperlinkTarget } from "../../shared/excelSafeLink.js";
 import {
   normalizeProjectCurrency,
@@ -639,7 +645,8 @@ function sheetFromRowsWithLinks(rows, linkHeader = "Ссылка", linkText = "�
 
 function instructionSheet(project, items, branding, merged) {
   const language = projectClientLanguage(project);
-  const budget = (items || []).reduce((s, i) => s + lineGross(i), 0);
+  const budget = publishedPlannedTotal(items || []);
+  const current = actualPurchaseTotal(items || []);
   const unique = merged?.length ?? 0;
   const currencyCtx = projectCurrencyContext(project);
   const rows = [
@@ -668,8 +675,12 @@ function instructionSheet(project, items, branding, merged) {
       Текст: new Date().toLocaleDateString(t(language, "client.pdf.dateLocale")),
     },
     {
-      Блок: t(language, "client.excel.instruction.total"),
-      Текст: `${formatMoneyAmount(budget, currencyCtx.symbol)} · уникальных позиций: ${unique}`,
+      Блок: t(language, "client.excel.summary.budget"),
+      Текст: formatMoneyAmount(budget, currencyCtx.symbol),
+    },
+    {
+      Блок: t(language, "client.excel.summary.current"),
+      Текст: `${formatMoneyAmount(current, currencyCtx.symbol)} · ${t(language, "client.excel.summary.itemsUnique")}: ${unique}`,
     },
     {
       Блок: t(language, "client.excel.instruction.company"),
@@ -741,10 +752,12 @@ function instructionSheet(project, items, branding, merged) {
 
 function summarySheet(project, items, branding, purchaseStatuses, merged) {
   const language = projectClientLanguage(project);
-  const budget = items.reduce((s, i) => s + lineGross(i), 0);
-  const spent = items.filter((i) => isBoughtStatus(i.status)).reduce((s, i) => s + lineGross(i), 0);
-  const bought = items.filter((i) => isBoughtStatus(i.status)).length;
-  const progress = items.length ? Math.round((bought / items.length) * 100) : 0;
+  const budget = publishedPlannedTotal(items);
+  const current = actualPurchaseTotal(items);
+  const purchase = calculatePurchaseSummary(items);
+  const spent = purchase.spentGross;
+  const remaining = purchase.remainingGross;
+  const progress = purchase.progressPercent;
   const currencyCtx = projectCurrencyContext(project);
   const rows = [
     { Поле: t(language, "client.excel.summary.project"), Значение: project.name },
@@ -762,8 +775,9 @@ function summarySheet(project, items, branding, purchaseStatuses, merged) {
     { Поле: t(language, "client.excel.summary.exportDate"), Значение: new Date().toLocaleDateString(t(language, "client.pdf.dateLocale")) },
     { Поле: t(language, "client.excel.summary.company"), Значение: branding.companyName || "Daogreen" },
     { Поле: t(language, "client.excel.summary.budget"), Значение: roundMoney(budget) },
+    { Поле: t(language, "client.excel.summary.current"), Значение: roundMoney(current) },
     { Поле: t(language, "client.excel.summary.bought"), Значение: roundMoney(spent) },
-    { Поле: t(language, "client.excel.summary.remaining"), Значение: roundMoney(Math.max(budget - spent, 0)) },
+    { Поле: t(language, "client.excel.summary.remaining"), Значение: roundMoney(remaining) },
     { Поле: t(language, "client.excel.summary.readiness"), Значение: `${progress}%` },
     { Поле: t(language, "client.excel.summary.itemsDetailed"), Значение: items.length },
     { Поле: t(language, "client.excel.summary.itemsUnique"), Значение: merged?.length ?? "" },

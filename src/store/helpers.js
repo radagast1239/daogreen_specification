@@ -14,6 +14,7 @@ import {
   formatMoneyAmount,
   lineActualGross,
 } from "../../shared/moneyCalc.js";
+import { actualPurchaseTotal } from "../../shared/publishedPurchaseTotals.js";
 
 import { uid as makeUid } from "../lib/ids.js";
 
@@ -53,6 +54,8 @@ export function projectTotals(project) {
   const doneCount = purchase.completedCount;
   const total = purchase.purchasePoolCount;
   const progress = purchase.progressPercent;
+  /** Hybrid factual project cost (actualPrice overlay) — distinct from planned `budget`. */
+  const current = actualPurchaseTotal(items);
   const overrun = Math.max(spent - budget, 0);
   let economy = 0;
   for (const i of clientPurchaseItems(asProject)) {
@@ -61,7 +64,19 @@ export function projectTotals(project) {
     const actual = lineActualGross(i);
     if (actual < planned) economy += planned - actual;
   }
-  return { budgetNet, vatAmount, budget, spent, remaining, overrun, economy, progress, total, doneCount };
+  return {
+    budgetNet,
+    vatAmount,
+    budget,
+    current,
+    spent,
+    remaining,
+    overrun,
+    economy,
+    progress,
+    total,
+    doneCount,
+  };
 }
 
 export function projectStats(project) {

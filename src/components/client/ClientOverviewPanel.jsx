@@ -24,10 +24,17 @@ export default function ClientOverviewPanel({
 
   return (
     <div className="client-overview" style={{ marginTop: 16 }}>
-      <div className="stat-grid client-stat-grid--4">
+      <div
+        className="stat-grid client-stat-grid--6"
+        style={{ gridTemplateColumns: "repeat(auto-fill, minmax(140px, 1fr))" }}
+      >
         <div className="card stat">
-          <div className="k">{t(language, "client.overview.total")}</div>
+          <div className="k">{t(language, "client.overview.plan")}</div>
           <div className="v num">{money(totals.budget, project.currency)}</div>
+        </div>
+        <div className="card stat">
+          <div className="k">{t(language, "client.overview.current")}</div>
+          <div className="v num">{money(totals.current ?? totals.budget, project.currency)}</div>
         </div>
         <div className="card stat">
           <div className="k">{t(language, "client.overview.bought")}</div>

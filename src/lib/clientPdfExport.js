@@ -2,7 +2,9 @@ import { jsPDF } from "jspdf";
 import autoTable from "jspdf-autotable";
 import QRCode from "qrcode";
 import { formatQty, buildClientPurchaseMergedRows } from "../store/helpers.js";
-import { lineGross, isBoughtStatus } from "./itemHelpers.js";
+import { isBoughtStatus } from "./itemHelpers.js";
+import { calculatePurchaseSummary } from "../../shared/moneyCalc.js";
+import { actualPurchaseTotal, publishedPlannedTotal } from "../../shared/publishedPurchaseTotals.js";
 import { rowsForResponsibleRole } from "./responsibleResolve.js";
 import { getClientSectionLabelMap } from "../../shared/clientSections.js";
 import { isCoolingSpecItem } from "../../shared/itemTypes.js";
@@ -268,7 +270,8 @@ export function buildPdfCoverData(project = {}, items = [], branding = {}, optio
   const language = projectClientLanguage(project);
   const purchaseItems = (items || []).filter((i) => i.itemRole !== "installation");
   const merged = options.merged || mergedRowsForProject(project, purchaseItems);
-  const budget = purchaseItems.reduce((s, i) => s + lineGross(i), 0);
+  const budget = publishedPlannedTotal(purchaseItems);
+  const current = actualPurchaseTotal(purchaseItems);
   const priorityLines = pickPriorityPurchaseItems(purchaseItems, 7, language);
   const parts = [branding.contactPhone, branding.contactEmail, branding.contactTelegram].filter(Boolean);
 
@@ -280,6 +283,7 @@ export function buildPdfCoverData(project = {}, items = [], branding = {}, optio
     version: project?.version ?? 1,
     generatedDate: new Date().toLocaleDateString(t(language, "client.pdf.dateLocale")),
     totalAmount: pdfMoney(budget, project),
+    currentAmount: pdfMoney(current, project),
     itemCount: merged.length,
     contacts: parts.length ? parts.join(" · ") : branding.companyName || "Daogreen",
     priorityLines,
@@ -320,6 +324,8 @@ export function drawCoverPage(doc, project, items, branding, options = {}) {
 
   doc.setFontSize(11);
   doc.text(pt(project, "client.pdf.cover.totalAmount", { amount: cover.totalAmount }), 14, y);
+  y += 6;
+  doc.text(pt(project, "client.pdf.cover.currentAmount", { amount: cover.currentAmount }), 14, y);
   y += 6;
   doc.text(pt(project, "client.pdf.cover.itemCount", { n: cover.itemCount }), 14, y);
   y += 12;
@@ -404,16 +410,19 @@ function drawTitleBlock(doc, project, branding, brandRgb, subtitle) {
 }
 
 function budgetLines(doc, items, project, y) {
-  const budget = items.reduce((s, i) => s + lineGross(i), 0);
-  const spent = items.filter((i) => isBoughtStatus(i.status)).reduce((s, i) => s + lineGross(i), 0);
+  const plan = publishedPlannedTotal(items);
+  const current = actualPurchaseTotal(items);
+  const purchase = calculatePurchaseSummary(items);
+  const spent = purchase.spentGross;
+  const remaining = purchase.remainingGross;
   doc.setFontSize(10);
-  doc.text(`${pt(project, "client.total")}: ${pdfMoney(budget, project)}`, 14, y);
-  doc.text(`${pt(project, "client.purchased")}: ${pdfMoney(spent, project)}`, 72, y);
-  doc.text(`${pt(project, "client.remaining")}: ${pdfMoney(Math.max(budget - spent, 0), project)}`, 130, y);
-  const bought = items.filter((i) => isBoughtStatus(i.status)).length;
-  const progress = items.length ? Math.round((bought / items.length) * 100) : 0;
-  doc.text(`${pt(project, "client.overview.readiness")}: ${progress}%`, 14, y + 7);
-  return y + 16;
+  doc.text(`${pt(project, "client.overview.plan")}: ${pdfMoney(plan, project)}`, 14, y);
+  doc.text(`${pt(project, "client.overview.current")}: ${pdfMoney(current, project)}`, 105, y);
+  doc.text(`${pt(project, "client.overview.bought")}: ${pdfMoney(spent, project)}`, 14, y + 7);
+  doc.text(`${pt(project, "client.overview.remaining")}: ${pdfMoney(remaining, project)}`, 105, y + 7);
+  const progress = purchase.progressPercent;
+  doc.text(`${pt(project, "client.overview.readiness")}: ${progress}%`, 14, y + 14);
+  return y + 24;
 }
 
 export function clientPdfNameCol(row, language = "ru") {

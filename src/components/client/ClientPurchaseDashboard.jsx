@@ -8,7 +8,8 @@ export default function ClientPurchaseDashboard({ items, currency, onModeSelect,
   const suppliers = supplierPurchaseProgress(items);
 
   const kpis = [
-    { key: "total", value: dash.totalCount, sub: money(dash.totalSum, currency) },
+    { key: "plan", value: dash.totalCount, sub: money(dash.plannedSum ?? dash.totalSum, currency) },
+    { key: "current", value: money(dash.currentSum, currency), moneyPrimary: true },
     { key: "bought", value: dash.boughtCount, sub: money(dash.boughtSum, currency) },
     { key: "remaining", value: dash.remainingCount, sub: money(dash.remainingSum, currency) },
     { key: "ordered", value: dash.orderedCount },
@@ -49,7 +50,7 @@ export default function ClientPurchaseDashboard({ items, currency, onModeSelect,
             <table className="spec" style={{ margin: 0, fontSize: 13 }}>
               <thead>
                 <tr>
-                  {["supplier", "total", "bought", "ordered", "remaining", "help", "sum", "boughtSum", "remainingSum"].map((key) => (
+                  {["supplier", "total", "bought", "ordered", "remaining", "help", "planSum", "boughtSum", "remainingSum"].map((key) => (
                     <th key={key} className={key === "supplier" ? undefined : "right"}>{t(language, `client.dashboard.headers.${key}`)}</th>
                   ))}
                 </tr>

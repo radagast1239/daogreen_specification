@@ -9,6 +9,7 @@ import {
   isOpenPurchaseStatus,
 } from "./purchaseStatusRules.js";
 import { calculatePurchaseSummary, isPurchasePoolItem } from "./moneyCalc.js";
+import { actualPurchaseTotal } from "./publishedPurchaseTotals.js";
 import { lineVisibleToClient, lineContributesToSum } from "./itemTypes.js";
 
 function pool(items) {
@@ -34,6 +35,7 @@ export function clientPurchaseDashboard(items) {
   }
 
   // boughtCount/boughtSum = progress-completed / spent (includes ordered; excludes have from spent)
+  // totalSum / plannedSum = planned budget; currentSum = hybrid factual (actualPurchaseTotal)
   return {
     totalCount: summary.purchasePoolCount,
     boughtCount: summary.completedCount,
@@ -42,6 +44,8 @@ export function clientPurchaseDashboard(items) {
     replacementCount,
     remainingCount: summary.openCount,
     totalSum: summary.plannedGross,
+    plannedSum: summary.plannedGross,
+    currentSum: actualPurchaseTotal(items || []),
     boughtSum: summary.spentGross,
     remainingSum: summary.remainingGross,
     progress: summary.progressPercent,

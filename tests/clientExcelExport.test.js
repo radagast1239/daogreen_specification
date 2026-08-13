@@ -308,7 +308,8 @@ describe("client Excel — no-link items stay in normal sheets", () => {
     const expected = merged.reduce((s, r) => s + (Number(r.sumVat) || 0), 0);
     expect(Math.round(expected)).toBeGreaterThan(0);
     const wb = buildClientWorkbook(project, fullItems, { purchaseStatuses: PURCHASE_STATUSES });
-    expect(sheetCsv(wb, "02 Итоги")).toMatch(/Бюджет/);
+    expect(sheetCsv(wb, "02 Итоги")).toMatch(/План/);
+    expect(sheetCsv(wb, "02 Итоги")).toMatch(/Текущая стоимость/);
   });
 
   it("unique item count unchanged", () => {
