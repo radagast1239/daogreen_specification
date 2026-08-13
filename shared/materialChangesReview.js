@@ -43,6 +43,12 @@ const FIELD_GROUP = {
 
 const REFRESHABLE = new Set(REFRESH_FROM_MATERIAL_FIELDS);
 const SNAPSHOT = new Set(CATALOG_SNAPSHOT_FIELD_KEYS);
+const PROJECT_PLACEMENT_FIELDS = new Set(["clientSection", "clientSubsection"]);
+
+/** Existing project placement is never an applicable catalogue-review field. */
+export function isCatalogReviewApplicableField(field) {
+  return !PROJECT_PLACEMENT_FIELDS.has(field);
+}
 
 function isNameOverridden(it) {
   return !!(it?.nameOverridden || it?.name_overridden);
@@ -85,11 +91,11 @@ export function isSupplierInformationalField(field) {
 }
 
 export function canUpdateReviewField(field) {
+  if (!isCatalogReviewApplicableField(field)) return false;
   if (isSupplierInformationalField(field)) return false;
   if (REFRESHABLE.has(field)) return true;
   if (field === "imageUrl" || field === "photoUrl") return true;
   if (field === "linkAlt") return true;
-  if (field === "clientSubsection") return true;
   return SNAPSHOT.has(field);
 }
 
@@ -97,11 +103,11 @@ export function canUpdateReviewField(field) {
 export function mapFieldsToRefreshPayload(fields = []) {
   const out = new Set();
   for (const f of fields) {
+    if (!isCatalogReviewApplicableField(f)) continue;
     if (f === "supplier") continue;
-    if (f === "name" || f === "price" || f === "link" || f === "clientSection") out.add(f);
+    if (f === "name" || f === "price" || f === "link") out.add(f);
     else if (f === "linkAlt") out.add("link");
     else if (f === "imageUrl" || f === "photoUrl" || f === "photo") out.add("photo");
-    else if (f === "clientSubsection") out.add("clientSection");
   }
   return [...out];
 }
@@ -109,6 +115,7 @@ export function mapFieldsToRefreshPayload(fields = []) {
 /** Snapshot keys for applyProjectCatalogUpdates (non-refresh extras). */
 export function mapFieldsToCatalogApply(fields = []) {
   return fields.filter((f) => {
+    if (!isCatalogReviewApplicableField(f)) return false;
     if (isSupplierInformationalField(f)) return false;
     if (f === "name" || f === "price" || f === "link" || f === "supplier") return false;
     if (f === "imageUrl" || f === "photoUrl") return true;
@@ -191,6 +198,7 @@ export function buildMaterialChangesReview(items = [], materials = [], options =
     if (!item?.materialId) continue;
     const mat = matById.get(item.materialId) || null;
     const rawDiffs = (ch.diffs || []).filter((d) => {
+      if (!isCatalogReviewApplicableField(d.field)) return false;
       if (d.field === "photoUrl" && (ch.diffs || []).some((x) => x.field === "imageUrl")) return false;
       return true;
     });
@@ -344,7 +352,9 @@ export function formatMaterialReviewToast({
 /** Diff one item vs material (for tests / field pickers). */
 export function listItemFieldDiffs(item, material, retainedByItem = {}) {
   if (!item?.materialId || !material) return [];
-  return diffItemCatalogSnapshot(item, material).map((d) => classifyFieldDiff(d, item, retainedByItem));
+  return diffItemCatalogSnapshot(item, material)
+    .filter((d) => isCatalogReviewApplicableField(d.field))
+    .map((d) => classifyFieldDiff(d, item, retainedByItem));
 }
 
 /** Default drawer filter on open. */

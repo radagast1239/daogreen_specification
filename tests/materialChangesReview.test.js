@@ -5,10 +5,12 @@ import { fileURLToPath } from "url";
 import {
   buildKeepProjectValuesPatch,
   buildMaterialChangesReview,
+  canUpdateReviewField,
   filterMaterialChangesReview,
   formatCompactDiffLine,
   formatMaterialReviewToast,
   listItemFieldDiffs,
+  mapFieldsToCatalogApply,
   mapFieldsToRefreshPayload,
   mergeRetainedByItem,
   selectBulkUpdateItemIds,
@@ -20,6 +22,10 @@ import {
 import { classifyMaterialDrift } from "../shared/projectReportsR2.js";
 import { buildRefreshPatchForItem, formatCatalogRefreshToast } from "../shared/refreshItemFromMaterial.js";
 import { applyProjectCatalogUpdates } from "../shared/applyProjectCatalogUpdates.js";
+import {
+  applyCatalogDiffToItem,
+  copyCatalogSnapshotFromMaterial,
+} from "../shared/materialCatalogSnapshot.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -155,6 +161,89 @@ describe("material changes review", () => {
     expect(patch).toBeNull();
   });
 
+  it("does not surface project placement as an applicable catalog review change", () => {
+    const placed = item({
+      clientSection: "irrigation",
+      clientSubsection: "Фитинги подачи",
+    });
+    const target = {
+      ...mat,
+      clientSection: "electrics",
+      clientSubsection: "Автоматы и защита",
+    };
+
+    expect(buildMaterialChangesReview([placed], [target]).rows).toEqual([]);
+    expect(listItemFieldDiffs(placed, target)).toEqual([]);
+    expect(canUpdateReviewField("clientSection")).toBe(false);
+    expect(canUpdateReviewField("clientSubsection")).toBe(false);
+    expect(mapFieldsToRefreshPayload(["clientSection", "clientSubsection"])).toEqual([]);
+    expect(mapFieldsToCatalogApply(["clientSection", "clientSubsection"])).toEqual([]);
+  });
+
+  it.each([
+    ["empty", "", ""],
+    ["different", "electrics", "Автоматы и защита"],
+  ])("domain apply preserves placement against a crafted %s target", (_label, clientSection, clientSubsection) => {
+    const placed = item({
+      clientSection: "irrigation",
+      clientSubsection: "Фитинги подачи",
+      catalogSnapshottedAt: "2026-01-01T00:00:00.000Z",
+    });
+    const target = { ...mat, clientSection, clientSubsection };
+    const direct = applyCatalogDiffToItem(placed, target, ["clientSection", "clientSubsection"]);
+    const applied = applyProjectCatalogUpdates([placed], [target], {
+      itemIds: [placed.id], fields: ["clientSection", "clientSubsection"],
+    });
+
+    expect(direct).toBe(placed);
+    expect(direct.clientSection).toBe("irrigation");
+    expect(direct.clientSubsection).toBe("Фитинги подачи");
+    expect(direct.catalogSnapshottedAt).toBe("2026-01-01T00:00:00.000Z");
+    expect(applied.updated).toEqual([]);
+    expect(applied.items[0]).toBe(placed);
+  });
+
+  it("applies real catalog changes while preserving placement, override and project state", () => {
+    const placed = item({
+      name: "Old", price: 10, supplier: "Old supplier", link: "https://old",
+      linkAlt: "https://old-alt", imageUrl: "/old.jpg", photoUrl: "/old.jpg",
+      clientSection: "irrigation", clientSubsection: "Фитинги подачи",
+      materialOverridden: true, actualPrice: 777, roomId: "room-1", sortOrder: 9,
+      source: "builder", sourceType: "builder", sourceObjectIds: { stellageId: "st-1" },
+    });
+    const target = {
+      ...mat, name: "New", basePrice: 2000, supplier: "New supplier",
+      link: "https://new", linkAlt: "https://new-alt", imageUrl: "/new.jpg", photoUrl: "/new.jpg",
+      clientSection: "electrics", clientSubsection: "Автоматы и защита",
+    };
+    const fields = [
+      "name", "price", "supplier", "link", "linkAlt", "imageUrl", "photoUrl",
+      "clientSection", "clientSubsection",
+    ];
+    const { items, updated } = applyProjectCatalogUpdates([placed], [target], {
+      itemIds: [placed.id], fields,
+    });
+
+    expect(updated).toHaveLength(1);
+    expect(items[0]).toMatchObject({
+      name: "New", price: 2000, supplier: "New supplier", link: "https://new",
+      linkAlt: "https://new-alt", imageUrl: "/new.jpg", photoUrl: "/new.jpg",
+      clientSection: "irrigation", clientSubsection: "Фитинги подачи",
+      materialOverridden: true, qty: 3, actualPrice: 777, status: "ordered",
+      clientComment: "keep-comment", roomId: "room-1", sortOrder: 9,
+      source: "builder", sourceType: "builder", sourceObjectIds: { stellageId: "st-1" },
+    });
+  });
+
+  it("keeps catalog placement seeding for a newly-created item", () => {
+    const created = copyCatalogSnapshotFromMaterial(
+      { id: "new-1", materialId: "m1" },
+      [{ ...mat, clientSection: "irrigation", clientSubsection: "Фитинги подачи" }],
+    );
+    expect(created.clientSection).toBe("irrigation");
+    expect(created.clientSubsection).toBe("Фитинги подачи");
+  });
+
   it("field selection maps to refresh payload subset", () => {
     expect(mapFieldsToRefreshPayload(["name", "link", "unit"])).toEqual(["name", "link"]);
     expect(mapFieldsToRefreshPayload(["price", "imageUrl"])).toEqual(["price", "photo"]);
@@ -256,6 +345,8 @@ describe("material changes review", () => {
     );
     expect(panel).toContain('document.body.style.overflow = "hidden"');
     expect(panel).toContain('e.key === "Escape"');
+    expect(panel).toContain("canUpdateReviewField(d.field) || d.infoText");
+    expect(panel).not.toMatch(/clientSection|clientSubsection|Разделы из базы|Подразделы из базы/);
   });
 
   it("does not surface matching notes; collapses extra diffs; default filter needs_review", () => {

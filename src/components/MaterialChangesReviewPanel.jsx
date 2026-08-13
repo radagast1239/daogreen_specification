@@ -111,7 +111,17 @@ export default function MaterialChangesReviewPanel({
   const [menuItemId, setMenuItemId] = useState(null);
   const menuBtnRefs = useRef(new Map());
 
-  const rows = review?.rows || [];
+  // Fail closed for stale/crafted review data: the panel only renders and sends
+  // fields the domain review contract currently permits.
+  const rows = useMemo(
+    () => (review?.rows || [])
+      .map((row) => ({
+        ...row,
+        fieldDiffs: (row.fieldDiffs || []).filter((d) => canUpdateReviewField(d.field) || d.infoText),
+      }))
+      .filter((row) => row.fieldDiffs.length > 0),
+    [review?.rows]
+  );
   const statusCounts = useMemo(() => countReviewRowsByStatus(rows), [rows]);
   const filtered = useMemo(() => filterMaterialChangesReview(rows, filter), [rows, filter]);
 

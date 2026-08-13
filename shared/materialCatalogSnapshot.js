@@ -44,6 +44,10 @@ const FIELD_LABELS = {
   clientNote: "Клиентское примечание",
 };
 
+// Placement can seed a newly-created row through copyCatalogSnapshotFromMaterial,
+// but it belongs to the project thereafter and is never a catalogue-update field.
+const EXISTING_ITEM_PROJECT_OWNED_FIELDS = new Set(["clientSection", "clientSubsection"]);
+
 function findMaterial(materials, materialId) {
   const id = String(materialId || "").trim();
   if (!id || !materials?.length) return null;
@@ -63,6 +67,13 @@ function itemSnapshotValue(item, key) {
   if (key === "photoUrl" && !item.photoUrl && item.imageUrl) return item.imageUrl;
   if (key === "imageUrl" && !item.imageUrl && item.photoUrl) return item.photoUrl;
   return item[key];
+}
+
+function snapshotValuesEqual(key, before, after) {
+  if (key === "price" || key === "vatRate") {
+    return (Number(before) || 0) === (Number(after) || 0);
+  }
+  return String(before ?? "").trim() === String(after ?? "").trim();
 }
 
 /**
@@ -164,11 +175,7 @@ export function diffItemCatalogSnapshot(item, material, fields = CATALOG_SNAPSHO
   for (const key of fields) {
     const before = itemSnapshotValue(item, key);
     const after = snapshotValueFromMaterial(material, key);
-    const type = key === "price" || key === "vatRate" ? "number" : "string";
-    const same =
-      type === "number"
-        ? (Number(before) || 0) === (Number(after) || 0)
-        : String(before ?? "").trim() === String(after ?? "").trim();
+    const same = snapshotValuesEqual(key, before, after);
     if (!same) {
       diffs.push({
         field: key,
@@ -222,16 +229,28 @@ export function applyCatalogDiffToItem(item, material, fields) {
     ? new Set(fields)
     : new Set([...CATALOG_SNAPSHOT_FIELD_KEYS, ...REFRESH_FROM_MATERIAL_FIELDS]);
   const next = { ...item };
+  let changed = false;
   for (const key of CATALOG_SNAPSHOT_FIELD_KEYS) {
+    if (EXISTING_ITEM_PROJECT_OWNED_FIELDS.has(key)) continue;
     if (!allowed.has(key)) continue;
     const val = snapshotValueFromMaterial(material, key);
-    if (val !== undefined) next[key] = val;
+    if (val !== undefined && !snapshotValuesEqual(key, itemSnapshotValue(next, key), val)) {
+      next[key] = val;
+      changed = true;
+    }
   }
   if (allowed.has("photo")) {
     const img = material.imageUrl || material.photoUrl || "";
-    next.imageUrl = img;
-    next.photoUrl = img;
+    if (!snapshotValuesEqual("imageUrl", itemSnapshotValue(next, "imageUrl"), img)) {
+      next.imageUrl = img;
+      changed = true;
+    }
+    if (!snapshotValuesEqual("photoUrl", itemSnapshotValue(next, "photoUrl"), img)) {
+      next.photoUrl = img;
+      changed = true;
+    }
   }
+  if (!changed) return item;
   next.catalogSnapshottedAt = new Date().toISOString();
   return next;
 }

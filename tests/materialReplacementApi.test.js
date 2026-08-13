@@ -12,6 +12,12 @@ import path from "node:path";
 import { createRequire } from "node:module";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { buildProjectItemsAfterBuilderSave } from "../shared/buildProjectItemsAfterBuilderSave.js";
+import { applyProjectCatalogUpdates } from "../shared/applyProjectCatalogUpdates.js";
+import {
+  buildMaterialChangesReview,
+  mapFieldsToCatalogApply,
+  mapFieldsToRefreshPayload,
+} from "../shared/materialChangesReview.js";
 
 const require = createRequire(import.meta.url);
 const express = require("../backend/node_modules/express");
@@ -45,6 +51,37 @@ async function replaceMaterial(projectId, itemId, materialId, extra = {}) {
     expectedRevision: await revisionOf(projectId),
     ...extra,
   });
+}
+
+/** The same two-stage path used by MaterialChangesReviewPanel.onUpdateOne. */
+async function applyMaterialReviewOne(projectId, itemId, material) {
+  const before = await getProject(projectId);
+  const review = buildMaterialChangesReview(before.items, [material]);
+  const row = review.rows.find((entry) => entry.itemId === itemId);
+  if (!row) return { review, refresh: null, catalogUpdated: [], projectSave: null };
+  const fields = row.fieldDiffs.filter((diff) => diff.canUpdate).map((diff) => diff.field);
+  const refreshFields = mapFieldsToRefreshPayload(fields);
+  let refresh = null;
+  if (refreshFields.length) {
+    refresh = await request("POST", `/api/projects/${projectId}/items/refresh-from-material`, {
+      itemIds: [itemId], fields: refreshFields, expectedRevision: before.revision,
+    });
+    expect(refresh.status, JSON.stringify(refresh.body)).toBe(200);
+  }
+
+  const catalogFields = mapFieldsToCatalogApply(fields);
+  const afterRefresh = await getProject(projectId);
+  const catalog = applyProjectCatalogUpdates(afterRefresh.items, [material], {
+    itemIds: [itemId], fields: catalogFields,
+  });
+  let projectSave = null;
+  if (catalog.updated.length) {
+    projectSave = await request("PATCH", `/api/projects/${projectId}`, {
+      items: catalog.items, expectedRevision: afterRefresh.revision,
+    });
+    expect(projectSave.status, JSON.stringify(projectSave.body)).toBe(200);
+  }
+  return { review, refresh, catalogUpdated: catalog.updated, projectSave };
 }
 
 /** A row carrying real project-owned state, so preservation is provable. */
@@ -428,6 +465,94 @@ describe("M5.2 client placement stays project-owned", () => {
     expect(snapshot(v3.body.id).items[0].clientSubsection).toBe(SUBSECTION);
   });
 
+  it("stays publishable through replacement, refresh, catalog review and Builder x2", async () => {
+    const itemId = "st_m522__line";
+    const farmSection = "Полив/дренаж + обвязка насоса проточка";
+    const lineage = { source: "builder", sourceType: "builder", sourceObjectIds: { stellageId: "st_m522" } };
+    const stellageConfigs = [{ id: "st_m522", name: "M522 rack", moduleId: "mod_protochka" }];
+    const p = await makeProject("domestic", [placed(itemId, "D1")], "m522-e2e", { stellageConfigs });
+    let loaded = await getProject(p.id);
+    loaded = await request("PATCH", `/api/projects/${p.id}`, {
+      items: loaded.items.map((entry) => entry.id === itemId
+        ? { ...entry, ...lineage, section: farmSection, module: farmSection, roomId: "room-m522", sortOrder: 17 }
+        : entry),
+      expectedRevision: loaded.revision,
+    }).then((result) => result.body);
+
+    const critical = async () => (await request("GET", `/api/projects/${p.id}/publish-check`)).body.critical;
+    expect(await critical()).toEqual([]);
+    const v1 = await request("POST", `/api/projects/${p.id}/versions`, {
+      expectedRevision: await revisionOf(p.id),
+    });
+    expect(v1.status, JSON.stringify(v1.body)).toBe(201);
+    const oldSnapshotRaw = db.prepare("SELECT snapshot FROM spec_versions WHERE id = ?").get(v1.body.id).snapshot;
+
+    expect((await replaceMaterial(p.id, itemId, "CSALT")).status).toBe(200);
+    expect(await critical()).toEqual([]);
+
+    // Keep the project's price stable while exercising every other ordinary refresh field.
+    db.prepare(`UPDATE materials SET base_price=?, name=?, supplier=?, link=?, link_alt=?, photo_url=?, tech_note=?,
+      client_section=?, client_subsection=? WHERE id=?`).run(
+      350, "Mat CSALT reviewed", "Reviewed supplier", "https://reviewed/main", "https://reviewed/alt",
+      "/reviewed.jpg", "reviewed tech", "", "", "CSALT",
+    );
+    const refreshed = await request("POST", `/api/projects/${p.id}/items/refresh-from-material`, {
+      itemIds: [itemId], fields: ["all"], expectedRevision: await revisionOf(p.id),
+    });
+    expect(refreshed.status, JSON.stringify(refreshed.body)).toBe(200);
+    expect(await critical()).toEqual([]);
+
+    const { getMaterialById } = await import("../backend/src/services/refreshItemFromMaterial.js");
+    const target = getMaterialById("CSALT");
+    // Create one real non-refresh snapshot change plus a conflicting placement change.
+    db.prepare("UPDATE materials SET tech_note=?, client_section=?, client_subsection=? WHERE id=?")
+      .run("reviewed tech v2", "electrics", "Автоматы и защита", "CSALT");
+    const reviewTarget = getMaterialById("CSALT");
+    expect(target.clientSection).toBe("");
+    const reviewResult = await applyMaterialReviewOne(p.id, itemId, reviewTarget);
+    expect(reviewResult.review.rows[0].fieldDiffs.map((diff) => diff.field)).toContain("techNote");
+    expect(reviewResult.review.rows[0].fieldDiffs.map((diff) => diff.field)).not.toEqual(
+      expect.arrayContaining(["clientSection", "clientSubsection"]),
+    );
+    expect(reviewResult.catalogUpdated).toHaveLength(1);
+    expect(await critical()).toEqual([]);
+
+    const generated = pricedItem(itemId, "D1", {
+      ...lineage, section: farmSection, module: farmSection, roomId: "room-m522", sortOrder: 17,
+      qty: 14, clientSection: "electrics", clientSubsection: "Автоматы и защита",
+    });
+    for (const pass of [1, 2]) {
+      const saved = await request("PATCH", `/api/projects/${p.id}`, {
+        builderSave: true, builderSaveMode: "full", stellageConfigs,
+        items: [generated], expectedRevision: await revisionOf(p.id),
+      });
+      expect(saved.status, `pass ${pass}: ${JSON.stringify(saved.body)}`).toBe(200);
+      expect(await critical()).toEqual([]);
+    }
+
+    const finalItem = (await getProject(p.id)).items.find((entry) => entry.id === itemId);
+    expect(finalItem).toMatchObject({
+      id: itemId, materialId: "CSALT", materialOverridden: true,
+      name: "Mat CSALT reviewed", price: 350, actualPrice: 320, qty: 14,
+      status: "ordered", clientComment: "test", visibleToClient: true,
+      clientSection: SECTION, clientSubsection: SUBSECTION,
+      section: farmSection, roomId: "room-m522",
+      source: "builder", sourceType: "builder",
+    });
+    expect(finalItem.sourceObjectIds).toEqual({ stellageId: "st_m522" });
+    expect(db.prepare("SELECT sort_order FROM project_items WHERE id = ?").get(itemId).sort_order).toBe(17);
+
+    const v2 = await request("POST", `/api/projects/${p.id}/versions`, {
+      expectedRevision: await revisionOf(p.id),
+    });
+    expect(v2.status, JSON.stringify(v2.body)).toBe(201);
+    expect(db.prepare("SELECT snapshot FROM spec_versions WHERE id = ?").get(v1.body.id).snapshot).toBe(oldSnapshotRaw);
+    const newSnapshot = JSON.parse(db.prepare("SELECT snapshot FROM spec_versions WHERE id = ?").get(v2.body.id).snapshot);
+    expect(newSnapshot.items[0]).toMatchObject({
+      materialId: "CSALT", clientSection: SECTION, clientSubsection: SUBSECTION,
+    });
+  });
+
   it("ignores explicit adversarial placement refresh fields", async () => {
     const p = await makeProject("domestic", [placed("CS_EXPLICIT", "CSALT")]);
     const beforeRevision = await revisionOf(p.id);
@@ -441,6 +566,27 @@ describe("M5.2 client placement stays project-owned", () => {
     const after = (await getProject(p.id)).items.find((i) => i.id === "CS_EXPLICIT");
     expect(after.clientSection).toBe(SECTION);
     expect(after.clientSubsection).toBe(SUBSECTION);
+  });
+
+  it("catalog-review placement-only drift is a project revision no-op", async () => {
+    const itemId = "CS_REVIEW_NOOP";
+    const p = await makeProject("domestic", [placed(itemId, "D2")]);
+    const refreshed = await request("POST", `/api/projects/${p.id}/items/refresh-from-material`, {
+      itemIds: [itemId], fields: ["all"], expectedRevision: await revisionOf(p.id),
+    });
+    expect(refreshed.status, JSON.stringify(refreshed.body)).toBe(200);
+    const beforeRevision = await revisionOf(p.id);
+    const { getMaterialById } = await import("../backend/src/services/refreshItemFromMaterial.js");
+    const result = await applyMaterialReviewOne(p.id, itemId, getMaterialById("D2"));
+
+    expect(result.review.rows).toEqual([]);
+    expect(result.refresh).toBeNull();
+    expect(result.catalogUpdated).toEqual([]);
+    expect(result.projectSave).toBeNull();
+    expect(await revisionOf(p.id)).toBe(beforeRevision);
+    expect((await getProject(p.id)).items.find((entry) => entry.id === itemId)).toMatchObject({
+      clientSection: SECTION, clientSubsection: SUBSECTION,
+    });
   });
 
   it("keeps the placement across two consecutive Builder saves", async () => {
