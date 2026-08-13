@@ -25,7 +25,6 @@ export default function SpecQuickFilters({
   onBulkHideClient,
   onBulkRefreshPrice,
   onClearSelection,
-  syncClientSections,
 }) {
   const [moreOpen, setMoreOpen] = useState(false);
   const [massOpen, setMassOpen] = useState(false);
@@ -140,15 +139,6 @@ export default function SpecQuickFilters({
           </details>
         ) : null}
 
-        <button
-          type="button"
-          className="btn btn-sm btn-primary"
-          onClick={() => syncClientSections?.(selectedItemIds)}
-          title="Раздел и подраздел для клиентской закупки из справочника материалов"
-        >
-          Клиент. разделы из базы
-          {selectedItemIds.length > 0 ? ` (${selectedItemIds.length})` : ""}
-        </button>
       </div>
 
       {selected ? (

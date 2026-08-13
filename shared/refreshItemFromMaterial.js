@@ -9,10 +9,6 @@ const FIELD_PATCHERS = {
     const img = mat.imageUrl || mat.photoUrl || "";
     return { imageUrl: img, photoUrl: img };
   },
-  clientSection: (mat) => ({
-    clientSection: mat.clientSection || "",
-    clientSubsection: mat.clientSubsection || "",
-  }),
 };
 
 export function resolveRefreshFields(fields) {
@@ -55,15 +51,10 @@ export function diffRefreshPatch(item, patch) {
     if (key === "name_overridden") continue;
     if (key === "photoUrl" && "imageUrl" in patch) continue;
     if (key === "linkAlt" && patch.link !== undefined && valuesEqual("linkAlt", item?.linkAlt, value)) continue;
-    if (key === "clientSubsection" && patch.clientSection !== undefined && valuesEqual("clientSubsection", item?.clientSubsection, value)) {
-      continue;
-    }
     const before = item?.[key];
     if (!valuesEqual(key, before, value)) {
       if (key === "imageUrl" || key === "photoUrl") {
         if (!changedFields.includes("photo")) changedFields.push("photo");
-      } else if (key === "clientSection" || key === "clientSubsection") {
-        if (!changedFields.includes("clientSection")) changedFields.push("clientSection");
       } else if (!changedFields.includes(key)) {
         changedFields.push(key);
       }

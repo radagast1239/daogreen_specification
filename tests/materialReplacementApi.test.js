@@ -341,7 +341,7 @@ describe("M5.2 client placement stays project-owned", () => {
   it.each([
     ["a target with no placement of its own", "D2", "", ""],
     ["a target with a different placement", "CSALT", "electrics", "Автоматы и защита"],
-  ])("keeps the project's placement when replacing with %s", async (_label, target, tgtSection, tgtSubsection) => {
+  ])("keeps the project's placement when replacing and refreshing %s", async (_label, target, tgtSection, tgtSubsection) => {
     // The target really does carry the placement the row must NOT adopt.
     const targetRow = db.prepare("SELECT client_section, client_subsection FROM materials WHERE id = ?").get(target);
     expect(targetRow.client_section).toBe(tgtSection);
@@ -366,6 +366,16 @@ describe("M5.2 client placement stays project-owned", () => {
       qty: 14, price: 350, actualPrice: 320, status: "ordered", clientComment: "test",
       name: `Mat ${target}`, nameOverridden: false, unit: "шт.",
     });
+
+    const refreshed = await request("POST", `/api/projects/${p.id}/items/refresh-from-material`, {
+      itemIds: [`CS_${target}`], fields: ["all"], expectedRevision: await revisionOf(p.id),
+    });
+    expect(refreshed.status, JSON.stringify(refreshed.body)).toBe(200);
+    const afterRefresh = (await getProject(p.id)).items.find((i) => i.id === `CS_${target}`);
+    expect(afterRefresh.clientSection).toBe(SECTION);
+    expect(afterRefresh.clientSubsection).toBe(SUBSECTION);
+    expect(afterRefresh.materialId).toBe(target);
+    expect(afterRefresh.materialOverridden).toBe(true);
   });
 
   it("does not turn a publishable project into a 422 no_client_section", async () => {
@@ -394,12 +404,43 @@ describe("M5.2 client placement stays project-owned", () => {
     });
     expect(v2.status, JSON.stringify(v2.body)).toBe(201);
 
+    const refreshed = await request("POST", `/api/projects/${p.id}/items/refresh-from-material`, {
+      itemIds: ["CSPUB"], fields: ["all"], expectedRevision: await revisionOf(p.id),
+    });
+    expect(refreshed.status, JSON.stringify(refreshed.body)).toBe(200);
+    const afterRefreshItem = (await getProject(p.id)).items.find((i) => i.id === "CSPUB");
+    expect(afterRefreshItem.clientSection).toBe(SECTION);
+    expect(afterRefreshItem.clientSubsection).toBe(SUBSECTION);
+    const afterRefreshCheck = await request("GET", `/api/projects/${p.id}/publish-check`);
+    expect(afterRefreshCheck.body.critical, JSON.stringify(afterRefreshCheck.body.critical)).toEqual([]);
+    const v3 = await request("POST", `/api/projects/${p.id}/versions`, {
+      expectedRevision: await revisionOf(p.id),
+    });
+    expect(v3.status, JSON.stringify(v3.body)).toBe(201);
+
     // The earlier publication is untouched and still names the old material.
     const snapshot = (id) => JSON.parse(db.prepare("SELECT snapshot FROM spec_versions WHERE id = ?").get(id).snapshot);
     expect(snapshot(v1.body.id).items[0].materialId).toBe("D1");
     expect(snapshot(v2.body.id).items[0].materialId).toBe("D2");
     expect(snapshot(v1.body.id).items[0].clientSection).toBe(SECTION);
     expect(snapshot(v2.body.id).items[0].clientSection).toBe(SECTION);
+    expect(snapshot(v3.body.id).items[0].clientSection).toBe(SECTION);
+    expect(snapshot(v3.body.id).items[0].clientSubsection).toBe(SUBSECTION);
+  });
+
+  it("ignores explicit adversarial placement refresh fields", async () => {
+    const p = await makeProject("domestic", [placed("CS_EXPLICIT", "CSALT")]);
+    const beforeRevision = await revisionOf(p.id);
+    const refreshed = await request("POST", `/api/projects/${p.id}/items/refresh-from-material`, {
+      itemIds: ["CS_EXPLICIT"], fields: ["clientSection", "clientSubsection"],
+      expectedRevision: beforeRevision,
+    });
+    expect(refreshed.status, JSON.stringify(refreshed.body)).toBe(200);
+    expect(refreshed.body.updated).toEqual([]);
+    expect(refreshed.body.revision).toBe(beforeRevision);
+    const after = (await getProject(p.id)).items.find((i) => i.id === "CS_EXPLICIT");
+    expect(after.clientSection).toBe(SECTION);
+    expect(after.clientSubsection).toBe(SUBSECTION);
   });
 
   it("keeps the placement across two consecutive Builder saves", async () => {
@@ -413,6 +454,17 @@ describe("M5.2 client placement stays project-owned", () => {
     })], "cs-durability", { stellageConfigs });
 
     expect((await replaceMaterial(p.id, itemId, "CSALT")).status).toBe(200);
+
+    const refreshed = await request("POST", `/api/projects/${p.id}/items/refresh-from-material`, {
+      itemIds: [itemId], fields: ["all"], expectedRevision: await revisionOf(p.id),
+    });
+    expect(refreshed.status, JSON.stringify(refreshed.body)).toBe(200);
+    const afterRefresh = (await getProject(p.id)).items.find((i) => i.id === itemId);
+    expect(afterRefresh).toMatchObject({
+      materialId: "CSALT", materialOverridden: true,
+      clientSection: SECTION, clientSubsection: SUBSECTION,
+    });
+    expect((await request("GET", `/api/projects/${p.id}/publish-check`)).body.critical).toEqual([]);
 
     // The builder regenerates the row from the canonical material, and the
     // canonical line carries the catalogue's own placement.
@@ -435,6 +487,7 @@ describe("M5.2 client placement stays project-owned", () => {
       expect(after.materialId, `pass ${pass}`).toBe("CSALT");
       expect(after.qty, `pass ${pass}`).toBe(20);          // builder still owns quantity
       expect(after.actualPrice, `pass ${pass}`).toBe(320); // project still owns money
+      expect((await request("GET", `/api/projects/${p.id}/publish-check`)).body.critical).toEqual([]);
     }
   });
 
@@ -744,9 +797,16 @@ describe("M5 override survives reconciliation and copying", () => {
   });
 
   it("refreshes from the current target without clearing ownership", async () => {
-    const p = await makeProject("foreign", [pricedItem("REF1", "D1")]);
+    const p = await makeProject("foreign", [pricedItem("REF1", "D1", {
+      clientSection: "irrigation", clientSubsection: "Фитинги подачи",
+      clientNote: "project client note", techNote: "project tech note",
+    })]);
     await replaceMaterial(p.id, "REF1", "F1");
-    db.prepare("UPDATE materials SET name = ?, supplier = ? WHERE id = ?").run("Mat F1 refreshed", "Fresh supplier", "F1");
+    db.prepare(`UPDATE materials SET name = ?, base_price = ?, supplier = ?, link = ?, link_alt = ?, photo_url = ?,
+      client_section = ?, client_subsection = ? WHERE id = ?`).run(
+      "Mat F1 refreshed", 777, "Fresh supplier", "https://fresh/f1", "https://fresh-alt/f1", "/fresh-f1.jpg",
+      "electrics", "Автоматы и защита", "F1",
+    );
     const refreshed = await request("POST", `/api/projects/${p.id}/items/refresh-from-material`, {
       itemIds: ["REF1"], fields: ["all"], expectedRevision: await revisionOf(p.id),
     });
@@ -755,7 +815,24 @@ describe("M5 override survives reconciliation and copying", () => {
     expect(after.materialId).toBe("F1");
     expect(after.materialOverridden).toBe(true);
     expect(after.name).toBe("Mat F1 refreshed");
-    db.prepare("UPDATE materials SET name = ?, supplier = ? WHERE id = ?").run("Mat F1", "Local supplier", "F1");
+    expect(after).toMatchObject({
+      price: 777,
+      supplier: "Fresh supplier",
+      link: "https://fresh/f1",
+      linkAlt: "https://fresh-alt/f1",
+      photoUrl: "/fresh-f1.jpg",
+      clientSection: "irrigation",
+      clientSubsection: "Фитинги подачи",
+      actualPrice: 320,
+      status: "ordered",
+      clientComment: "test",
+      clientNote: "project client note",
+      techNote: "project tech note",
+    });
+    db.prepare(`UPDATE materials SET name = ?, base_price = ?, supplier = ?, link = ?, link_alt = ?, photo_url = ?,
+      client_section = ?, client_subsection = ? WHERE id = ?`).run(
+      "Mat F1", 12.5, "Local supplier", "https://f/f1", "", "/f1.jpg", "", "", "F1",
+    );
   });
 
   it("imports a server-read override into a foreign target and M2 rejects it for domestic", async () => {

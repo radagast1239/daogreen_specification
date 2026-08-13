@@ -28,7 +28,6 @@ export const REFRESH_FROM_MATERIAL_FIELDS = [
   "link",
   "supplier",
   "photo",
-  "clientSection",
 ];
 
 /** Catalog supplier wins; the project value remains an orphan/manual fallback. */

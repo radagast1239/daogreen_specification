@@ -200,10 +200,6 @@ export default function SpecEditorPage() {
     () => (project?.items || []).filter((i) => i.status === "replacement_check"),
     [project?.items]
   );
-  const clientSectionIssueCount = useMemo(() => {
-    const by = publishCheck?.counts?.byIssue || {};
-    return (by.no_client_section || 0) + (by.no_client_subsection || 0);
-  }, [publishCheck]);
   const headerReadiness = useMemo(() => {
     if (!project) return null;
     const checklist = buildProjectPreSendChecklist(project.items || [], state.materials, {
@@ -232,32 +228,6 @@ export default function SpecEditorPage() {
   const applyAllCatalogUpdates = async () => {
     /* kept for workspace parity tests — panel owns bulk update UX */
     setMaterialReviewOpen(true);
-  };
-
-  const syncAllClientSections = async () => {
-    const ids = (project?.items || []).filter((it) => it.materialId).map((it) => it.id);
-    if (!ids.length) {
-      error("Нет позиций с привязкой к материалу");
-      return;
-    }
-    const ok = await confirm({
-      title: "Клиентские разделы из базы",
-      message: `Подтянуть раздел и подраздел из материалов для ${ids.length} строк спецификации (не путать с ${state.materials?.length || "—"} поз. в справочнике)?`,
-      confirmLabel: "Обновить",
-    });
-    if (!ok) return;
-    try {
-      const res = await actions.refreshItemsFromMaterial(
-        project.id,
-        { itemIds: ids, fields: ["clientSection"] },
-        { items: project.items, materials: state.materials }
-      );
-      await actions.loadProject(project.id);
-      refreshPublishCheck();
-      success(`Обновлено позиций: ${res.updated?.length || 0}`);
-    } catch (e) {
-      error(e.message);
-    }
   };
 
   useEffect(() => {
@@ -1021,18 +991,6 @@ export default function SpecEditorPage() {
             bomTwinRepairBusy={bomTwinRepairBusy}
           />
 
-          {clientSectionIssueCount > 0 && (
-            <div className="card" style={{ padding: "12px 16px", marginBottom: 14, borderColor: "var(--danger)" }}>
-              <strong>Нет клиентского раздела/подраздела: {clientSectionIssueCount} поз.</strong>
-              <p className="muted" style={{ fontSize: 13, margin: "6px 0 10px" }}>
-                В материалах разделы заполнены, но в проекте — старый снимок. Подтяните из базы одной кнопкой.
-              </p>
-              <button type="button" className="btn btn-sm btn-primary" onClick={syncAllClientSections}>
-                Клиент. разделы из базы
-              </button>
-            </div>
-          )}
-
           {materialChangesReview.count > 0 && (
             <div className="card mcr-card" style={{ padding: "12px 16px", marginBottom: 14, borderColor: "var(--accent)" }}>
               <strong>Изменения в базе материалов: {materialChangesReview.count} позиций</strong>
@@ -1698,31 +1656,10 @@ function SpecTab({
     await patchItem(item.id, { name: mat.name || "", nameOverridden: false });
   };
 
-  const syncClientSections = async (itemIds) => {
-    const ids =
-      itemIds?.length > 0
-        ? itemIds
-        : project.items.filter((it) => it.materialId).map((it) => it.id);
-    if (!ids.length) {
-      error("Нет позиций с привязкой к материалу в базе");
-      return;
-    }
-    if (!itemIds?.length) {
-      const ok = await confirm({
-        title: "Клиентские разделы из базы",
-        message: `Подтянуть раздел и подраздел из материалов для ${ids.length} строк спецификации?`,
-        confirmLabel: "Обновить",
-      });
-      if (!ok) return;
-    }
-    await refreshFromBase(ids, ["clientSection"]);
-  };
-
   const REFRESH_ACTIONS = [
     ["price", "Обновить цену из базы"],
     ["link", "Обновить ссылку из базы"],
     ["photo", "Обновить фото из базы"],
-    ["clientSection", "Обновить клиентский раздел из базы"],
     ["all", "Обновить выбранные из базы"],
   ];
 
@@ -1979,7 +1916,6 @@ function SpecTab({
         onBulkHideClient={onBulkHideClient}
         onBulkRefreshPrice={onBulkRefreshPrice}
         onClearSelection={() => setModuleSelected({})}
-        syncClientSections={syncClientSections}
       />
       {!clientPreview && (
         <div className="spec-columns" role="group" aria-label="Набор колонок спецификации">
@@ -2530,9 +2466,6 @@ function SpecTab({
             onSelectAll={selectAllVisible}
             onClearSelection={() => setModuleSelected((s) => ({ ...s, [module]: new Set() }))}
             onBulkPatch={(patch) => bulkPatchModule(module, patch)}
-            onRefreshClientSections={() =>
-              syncClientSections([...(moduleSelected[module] || [])])
-            }
             sectionOptions={sectionNames}
             suppliers={suppliers}
             purchaseStatuses={PURCHASE_STATUSES}

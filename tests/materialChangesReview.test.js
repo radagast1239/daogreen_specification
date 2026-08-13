@@ -126,14 +126,33 @@ describe("material changes review", () => {
   });
 
   it("single-item update via refresh patch restores name/price and clears overrides", () => {
-    const it = item({ name: "Manual", nameOverridden: true, price: 55, priceOverridden: true, qty: 9 });
-    const patch = buildRefreshPatchForItem(it, mat, ["all"]);
+    const it = item({
+      name: "Manual", nameOverridden: true, price: 55, priceOverridden: true, qty: 9,
+      clientSection: "irrigation", clientSubsection: "Фитинги подачи",
+    });
+    const materialWithPlacement = {
+      ...mat, clientSection: "electrics", clientSubsection: "Автоматы и защита",
+    };
+    const patch = buildRefreshPatchForItem(it, materialWithPlacement, ["all"]);
     expect(patch).toMatchObject({ name: "Каталог насос", nameOverridden: false, price: 1000, priceOverridden: false });
+    expect(patch).not.toHaveProperty("clientSection");
+    expect(patch).not.toHaveProperty("clientSubsection");
     const after = { ...it, ...patch };
     expect(after.qty).toBe(9);
     expect(after.status).toBe("ordered");
     expect(after.clientComment).toBe("keep-comment");
     expect(after.visibleToClient).toBe(true);
+    expect(after.clientSection).toBe("irrigation");
+    expect(after.clientSubsection).toBe("Фитинги подачи");
+  });
+
+  it("ignores adversarial explicit placement refresh fields", () => {
+    const patch = buildRefreshPatchForItem(
+      item({ clientSection: "irrigation", clientSubsection: "Фитинги подачи" }),
+      { ...mat, clientSection: "electrics", clientSubsection: "Автоматы и защита" },
+      ["clientSection", "clientSubsection"],
+    );
+    expect(patch).toBeNull();
   });
 
   it("field selection maps to refresh payload subset", () => {

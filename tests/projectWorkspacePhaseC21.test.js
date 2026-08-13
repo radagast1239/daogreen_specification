@@ -32,12 +32,20 @@ describe("Project Workspace C2.1", () => {
   it("keeps refresh catalog-driven and row menus exclusive/dismissible", () => {
     const types = read("shared/itemTypes.js");
     const refresh = read("shared/refreshItemFromMaterial.js");
+    const page = read("src/pages/admin/SpecEditorPage.jsx");
+    const quickFilters = read("src/components/SpecQuickFilters.jsx");
     const menu = read("src/components/SpecificationRowMenu.jsx");
     const fields = types.match(/REFRESH_FROM_MATERIAL_FIELDS[\s\S]*?\];/)[0];
     expect(fields).toContain('"name"');
     expect(fields).toContain('"price"');
+    expect(fields).not.toMatch(/clientSection|clientSubsection/);
     expect(refresh).toContain("nameOverridden: false");
     expect(refresh).toContain("priceOverridden: false");
+    expect(refresh).not.toMatch(/clientSection|clientSubsection/);
+    expect(page).not.toMatch(
+      /Клиентские разделы из базы|Обновить клиентский раздел из базы|syncClientSections|syncAllClientSections|onRefreshClientSections/,
+    );
+    expect(quickFilters).not.toMatch(/Клиент\. разделы из базы|syncClientSections/);
     expect(menu).toContain("createPortal");
     expect(menu).toContain("data-project-item-id={item.id}");
     expect(menu).toContain("const run = (callback) => { callback?.(); close(); }");
