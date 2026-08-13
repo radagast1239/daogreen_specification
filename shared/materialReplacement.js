@@ -48,6 +48,12 @@ export function unitsAreCompatible(oldUnit, newUnit) {
  * `nameOverridden` is cleared for the same reason, since the retained title
  * belonged to the previous material.
  *
+ * clientSection / clientSubsection are deliberately NOT here: where a row sits
+ * in the client-facing document is the project's decision, not the catalogue's.
+ * Copying them let a target with no placement blank a publishable row and fail
+ * publication with `no_client_section`, so replacement leaves them untouched
+ * whether the target's values are empty, equal or different.
+ *
  * @param {object} material authoritative DB material row (domain shape)
  * @returns {object} patch to apply to the project item
  */
@@ -67,8 +73,6 @@ export function materialIdentityPatch(material) {
     linkAlt: material.linkAlt || "",
     photoUrl: material.photoUrl || "",
     imageUrl: material.photoUrl || "",
-    clientSection: material.clientSection || "",
-    clientSubsection: material.clientSubsection || "",
   };
 }
 

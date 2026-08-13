@@ -315,8 +315,7 @@ const REPLACE_ITEM_MATERIAL = db.prepare(`
     material_id=@material_id, material_overridden=1,
     name=@name, name_overridden=0, name_en=@name_en,
     unit=@unit, unit_en=@unit_en, category=@category, subcategory=@subcategory,
-    supplier=@supplier, link=@link, link_alt=@link_alt, photo_url=@photo_url,
-    client_section=@client_section, client_subsection=@client_subsection
+    supplier=@supplier, link=@link, link_alt=@link_alt, photo_url=@photo_url
   WHERE id=@id AND project_id=@project_id
 `);
 
@@ -2019,8 +2018,6 @@ api.patch("/:id/items/:itemId/material", (req, res) => {
         link: plan.patch.link,
         link_alt: plan.patch.linkAlt,
         photo_url: plan.patch.photoUrl,
-        client_section: plan.patch.clientSection,
-        client_subsection: plan.patch.clientSubsection,
       });
       touchProject(req.params.id);
       const after = loadProject(req.params.id).items.find((i) => i.id === before.id);

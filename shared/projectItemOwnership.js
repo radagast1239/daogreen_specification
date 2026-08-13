@@ -250,6 +250,11 @@ export function isMaterialOverridden(item) {
  * unit/category/photo. Kept separate from PROJECT_OWNED_FIELD_KEYS because
  * these are material-owned for ordinary rows and only become row-owned once
  * the admin has explicitly chosen the material.
+ *
+ * clientSection / clientSubsection are absent on purpose: they are listed in
+ * PROJECT_OWNED_FIELD_KEYS and belong to the project alone. Naming them in both
+ * lists made ownership ambiguous — the builder merge treated them as
+ * project-owned while replacement rewrote them from the catalogue.
  */
 export const MATERIAL_IDENTITY_FIELD_KEYS = [
   "materialId",
@@ -267,8 +272,6 @@ export const MATERIAL_IDENTITY_FIELD_KEYS = [
   "linkAlt",
   "photoUrl",
   "imageUrl",
-  "clientSection",
-  "clientSubsection",
 ];
 
 /** True when a generated builder line carries meaningful SpecEditor / procurement activity.

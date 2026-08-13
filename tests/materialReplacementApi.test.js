@@ -87,7 +87,8 @@ beforeAll(async () => {
     exhaust_m3: 0, tags: "", alternative_material_id: null, min_order_qty: 0, order_step: 0,
     default_item_role: "purchase", pipe_cuts: "[]", breaker_specs: "[]", flow_specs: "[]",
     split_specs: "[]", modules_json: "[]", farm_sections_json: "[]",
-    client_section: "", client_subsection: "", updated_at: new Date().toISOString(),
+    client_section: extra.clientSection || "", client_subsection: extra.clientSubsection || "",
+    updated_at: new Date().toISOString(),
   });
 
   const cols = Object.keys(material("x", "domestic", "шт."));
@@ -100,6 +101,11 @@ beforeAll(async () => {
   insert.run(material("F2", "foreign", "шт."));
   insert.run(material("DM", "domestic", "м.п."));
   insert.run(material("GONE", "domestic", "шт."));
+  // M5.2 — a target that carries its own, different client placement. Proves the
+  // row keeps the project's placement rather than merely resisting blank values.
+  insert.run(material("CSALT", "domestic", "шт.", {
+    clientSection: "electrics", clientSubsection: "Автоматы и защита",
+  }));
 
   const app = express();
   app.use(express.json({ limit: "10mb" }));
@@ -321,6 +327,134 @@ describe("M5 public DTO boundary", () => {
     expect(snapshot(v2.body.id).items[0].materialId).toBe("F1");
     expect(JSON.stringify(snapshot(v1.body.id))).not.toMatch(/materialOverridden|material_overridden/);
     expect(JSON.stringify(snapshot(v2.body.id))).not.toMatch(/materialOverridden|material_overridden/);
+  });
+});
+
+describe("M5.2 client placement stays project-owned", () => {
+  /** A row that is already placed in the client document, per the real taxonomy. */
+  const SECTION = "irrigation";
+  const SUBSECTION = "Фитинги подачи";
+  const placed = (id, materialId) => pricedItem(id, materialId, {
+    clientSection: SECTION, clientSubsection: SUBSECTION,
+  });
+
+  it.each([
+    ["a target with no placement of its own", "D2", "", ""],
+    ["a target with a different placement", "CSALT", "electrics", "Автоматы и защита"],
+  ])("keeps the project's placement when replacing with %s", async (_label, target, tgtSection, tgtSubsection) => {
+    // The target really does carry the placement the row must NOT adopt.
+    const targetRow = db.prepare("SELECT client_section, client_subsection FROM materials WHERE id = ?").get(target);
+    expect(targetRow.client_section).toBe(tgtSection);
+    expect(targetRow.client_subsection).toBe(tgtSubsection);
+
+    const p = await makeProject("domestic", [placed(`CS_${target}`, "D1")]);
+    const replaced = await replaceMaterial(p.id, `CS_${target}`, target);
+    expect(replaced.status, JSON.stringify(replaced.body)).toBe(200);
+
+    const after = (await getProject(p.id)).items.find((i) => i.id === `CS_${target}`);
+    expect(after.clientSection).toBe(SECTION);
+    expect(after.clientSubsection).toBe(SUBSECTION);
+    const raw = db.prepare(
+      "SELECT client_section, client_subsection FROM project_items WHERE id = ?",
+    ).get(`CS_${target}`);
+    expect(raw.client_section).toBe(SECTION);
+    expect(raw.client_subsection).toBe(SUBSECTION);
+
+    // The rest of the M5 replacement contract is unchanged by this fix.
+    expect(after).toMatchObject({
+      id: `CS_${target}`, materialId: target, materialOverridden: true,
+      qty: 14, price: 350, actualPrice: 320, status: "ordered", clientComment: "test",
+      name: `Mat ${target}`, nameOverridden: false, unit: "шт.",
+    });
+  });
+
+  it("does not turn a publishable project into a 422 no_client_section", async () => {
+    const p = await makeProject("domestic", [placed("CSPUB", "D1")]);
+
+    const before = await request("GET", `/api/projects/${p.id}/publish-check`);
+    expect(before.status).toBe(200);
+    expect(before.body.critical, JSON.stringify(before.body.critical)).toEqual([]);
+
+    // Publish for real — no `force`, so the publish gate genuinely applies.
+    const v1 = await request("POST", `/api/projects/${p.id}/versions`, {
+      expectedRevision: await revisionOf(p.id),
+    });
+    expect(v1.status, JSON.stringify(v1.body)).toBe(201);
+
+    const replaced = await replaceMaterial(p.id, "CSPUB", "D2");
+    expect(replaced.status, JSON.stringify(replaced.body)).toBe(200);
+
+    const after = await request("GET", `/api/projects/${p.id}/publish-check`);
+    expect(after.status).toBe(200);
+    expect(after.body.critical, JSON.stringify(after.body.critical)).toEqual([]);
+    expect(JSON.stringify(after.body.critical)).not.toMatch(/no_client_section|no_client_subsection/);
+
+    const v2 = await request("POST", `/api/projects/${p.id}/versions`, {
+      expectedRevision: await revisionOf(p.id),
+    });
+    expect(v2.status, JSON.stringify(v2.body)).toBe(201);
+
+    // The earlier publication is untouched and still names the old material.
+    const snapshot = (id) => JSON.parse(db.prepare("SELECT snapshot FROM spec_versions WHERE id = ?").get(id).snapshot);
+    expect(snapshot(v1.body.id).items[0].materialId).toBe("D1");
+    expect(snapshot(v2.body.id).items[0].materialId).toBe("D2");
+    expect(snapshot(v1.body.id).items[0].clientSection).toBe(SECTION);
+    expect(snapshot(v2.body.id).items[0].clientSection).toBe(SECTION);
+  });
+
+  it("keeps the placement across two consecutive Builder saves", async () => {
+    const FARM_SECTION = "Полив/дренаж + обвязка насоса проточка";
+    const itemId = "st_r1__ln_cs_durability";
+    const lineage = { source: "builder", sourceType: "builder", sourceObjectIds: { stellageId: "st_r1" } };
+    const stellageConfigs = [{ id: "st_r1", name: "Rack 1", moduleId: "mod_protochka" }];
+    const p = await makeProject("domestic", [pricedItem(itemId, "D1", {
+      ...lineage, section: FARM_SECTION, module: FARM_SECTION,
+      clientSection: SECTION, clientSubsection: SUBSECTION,
+    })], "cs-durability", { stellageConfigs });
+
+    expect((await replaceMaterial(p.id, itemId, "CSALT")).status).toBe(200);
+
+    // The builder regenerates the row from the canonical material, and the
+    // canonical line carries the catalogue's own placement.
+    const generated = pricedItem(itemId, "D1", {
+      ...lineage, section: FARM_SECTION, module: FARM_SECTION,
+      name: "Mat D1", qty: 20,
+      clientSection: "electrics", clientSubsection: "Автоматы и защита",
+    });
+    for (const pass of [1, 2]) {
+      const saved = await request("PATCH", `/api/projects/${p.id}`, {
+        builderSave: true, builderSaveMode: "full", stellageConfigs,
+        items: [generated], expectedRevision: await revisionOf(p.id),
+      });
+      expect(saved.status, `pass ${pass}: ${JSON.stringify(saved.body)}`).toBe(200);
+
+      const after = (await getProject(p.id)).items.find((i) => i.id === itemId);
+      expect(after.clientSection, `pass ${pass}`).toBe(SECTION);
+      expect(after.clientSubsection, `pass ${pass}`).toBe(SUBSECTION);
+      expect(after.materialOverridden, `pass ${pass}`).toBe(true);
+      expect(after.materialId, `pass ${pass}`).toBe("CSALT");
+      expect(after.qty, `pass ${pass}`).toBe(20);          // builder still owns quantity
+      expect(after.actualPrice, `pass ${pass}`).toBe(320); // project still owns money
+    }
+  });
+
+  it("keeps placement out of the catalogue-identity group", async () => {
+    const { materialIdentityPatch } = await import("../shared/materialReplacement.js");
+    const { MATERIAL_IDENTITY_FIELD_KEYS, PROJECT_OWNED_FIELD_KEYS } =
+      await import("../shared/projectItemOwnership.js");
+
+    const patch = materialIdentityPatch({
+      id: "CSALT", name: "Mat CSALT", unit: "шт.",
+      clientSection: "electrics", clientSubsection: "Автоматы и защита",
+    });
+    expect(patch).not.toHaveProperty("clientSection");
+    expect(patch).not.toHaveProperty("clientSubsection");
+
+    // Exactly one owner per field — the ambiguity that caused the bug is gone.
+    for (const key of ["clientSection", "clientSubsection"]) {
+      expect(PROJECT_OWNED_FIELD_KEYS).toContain(key);
+      expect(MATERIAL_IDENTITY_FIELD_KEYS).not.toContain(key);
+    }
   });
 });
 
