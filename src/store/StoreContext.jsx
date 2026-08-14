@@ -2,7 +2,7 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useR
 import { buildReferenceData } from "../lib/referenceData.js";
 import { applyClientSectionsFromSettings } from "../lib/clientSectionsConfig.js";
 import { buildItemsFromModules } from "../lib/apiHelpers.js";
-import { api as apiClient, getCachedProjectRevision } from "../lib/api.js";
+import { api as apiClient, getCachedProjectRevision, setCachedProjectRevision } from "../lib/api.js";
 import {
   reconcileItemClientVisibilityFlags,
   reconcileProjectItemsVisibility,
@@ -86,11 +86,25 @@ function reducer(state, action) {
                 : it
             ),
           };
+          const incomingRevision = Number(action.item?.revision);
+          if (incomingRevision > 0) {
+            next.revision = Math.max(Number(p.revision) || 0, incomingRevision);
+          }
           // Optimistic: any client-facing edit after a published release needs republish.
           if (p.publishedRelease && patchTouchesClientDelivery(action.item)) {
             next.hasUnpublishedChanges = true;
           }
           return next;
+        }),
+      };
+    case "PROJECT_REVISION":
+      return {
+        ...state,
+        projects: state.projects.map((p) => {
+          if (p.id !== action.id) return p;
+          const incoming = Number(action.revision) || 0;
+          if (!(incoming > 0)) return p;
+          return { ...p, revision: Math.max(Number(p.revision) || 0, incoming) };
         }),
       };
     case "PROJECT_RELEASE_FLAGS":
@@ -181,6 +195,22 @@ const initial = {
   reference: buildReferenceData({}),
 };
 
+function nextMonotonicRevision(current, incoming) {
+  const cur = Number(current) || 0;
+  const next = Number(incoming) || 0;
+  return next > cur ? next : cur;
+}
+
+function acceptLocalProjectRevision(revisionMap, projectId, value) {
+  const incoming = Number(value?.revision ?? value) || 0;
+  const next = nextMonotonicRevision(revisionMap.get(projectId), incoming);
+  if (projectId && next > 0) {
+    revisionMap.set(projectId, next);
+    setCachedProjectRevision(projectId, next);
+  }
+  return next;
+}
+
 export function StoreProvider({ children }) {
   const [state, dispatch] = useReducer(reducer, initial);
   const stateRef = useRef(state);
@@ -192,6 +222,7 @@ export function StoreProvider({ children }) {
   const materialsInflight = useRef(null);
   const modulesInflight = useRef(null);
   const itemPatchQueueRef = useRef(null);
+  const runProjectWriteRef = useRef(null);
 
   const currentProjectRevision = useCallback((projectId) => {
     const fromRef = revisionRef.current.has(projectId) ? Number(revisionRef.current.get(projectId)) : 0;
@@ -214,13 +245,18 @@ export function StoreProvider({ children }) {
   const runProjectWrite = useCallback((projectId, sender) => {
     const previous = projectWriteTailsRef.current.get(projectId) || Promise.resolve();
     const next = previous.catch(() => {}).then(async () => {
+      // Capture expectedRevision only when this write actually begins.
       const expectedRevision = currentProjectRevision(projectId);
       try {
         const result = await sender(expectedRevision);
         const revision = Number(result?.revision);
-        if (revision > 0) revisionRef.current.set(projectId, revision);
+        if (revision > 0) {
+          acceptLocalProjectRevision(revisionRef.current, projectId, revision);
+          dispatch({ type: "PROJECT_REVISION", id: projectId, revision });
+        }
         return result;
       } catch (error) {
+        // Failed write must not invent R+1 for followers in the same queue.
         noteRevisionConflict(error, projectId);
         throw error;
       }
@@ -232,6 +268,8 @@ export function StoreProvider({ children }) {
     return next;
   }, [currentProjectRevision, noteRevisionConflict]);
 
+  runProjectWriteRef.current = runProjectWrite;
+
   const releaseFlagsRefreshRef = useRef(new Map());
   const scheduleReleaseFlagsRefresh = useCallback((projectId) => {
     if (!projectId) return;
@@ -241,7 +279,10 @@ export function StoreProvider({ children }) {
         try {
           const p = await apiClient.getProject(projectId);
           const revision = Number(p?.revision);
-          if (revision > 0) revisionRef.current.set(projectId, revision);
+          if (revision > 0) {
+            acceptLocalProjectRevision(revisionRef.current, projectId, revision);
+            dispatch({ type: "PROJECT_REVISION", id: projectId, revision });
+          }
           dispatch({
             type: "PROJECT_RELEASE_FLAGS",
             projectId,
@@ -263,7 +304,7 @@ export function StoreProvider({ children }) {
 
   if (!itemPatchQueueRef.current) {
     itemPatchQueueRef.current = createItemPatchQueue({
-      send: ({ projectId, itemId, patch }) => runProjectWrite(projectId, (expectedRevision) =>
+      send: ({ projectId, itemId, patch }) => runProjectWriteRef.current(projectId, (expectedRevision) =>
         apiClient.patchItem(projectId, itemId, patch, expectedRevision)
       ),
       onOptimistic: ({ projectId, itemId, patch }) => {
@@ -418,7 +459,7 @@ export function StoreProvider({ children }) {
       },
       async projectCreate(data) {
         const p = await apiClient.createProject(data);
-        revisionRef.current.set(p.id, Number(p.revision) || 1);
+        acceptLocalProjectRevision(revisionRef.current, p.id, p);
         dispatch({ type: "PROJECT_PREPEND", project: p });
         return p;
       },
@@ -495,7 +536,7 @@ export function StoreProvider({ children }) {
       },
       async loadProject(id) {
         const p = await apiClient.getProject(id);
-        revisionRef.current.set(id, Number(p.revision) || 1);
+        acceptLocalProjectRevision(revisionRef.current, id, p);
         dispatch({ type: "PROJECT_ENSURE", project: p });
         return p;
       },
@@ -565,7 +606,7 @@ export function StoreProvider({ children }) {
     const projectId = revisionConflict?.projectId;
     if (!projectId) return;
     const project = await apiClient.getProject(projectId);
-    revisionRef.current.set(projectId, Number(project.revision) || 1);
+    acceptLocalProjectRevision(revisionRef.current, projectId, project);
     dispatch({ type: "PROJECT_ENSURE", project });
     setRevisionConflict(null);
   };

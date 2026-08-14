@@ -8,20 +8,36 @@ const API = (import.meta.env.VITE_API_URL || import.meta.env.BASE_URL || "").rep
 const ADMIN_KEY_STORAGE = "daogreen-admin-key";
 const projectRevisionCache = new Map();
 const clientRevisionCache = new Map();
+/** Serialize same-token client mutations so expectedRevision is bound at execution time. */
+const clientWriteTails = new Map();
 
 function projectIdFromPath(path) {
   const match = String(path).match(/^\/api\/projects\/([^/?]+)/);
   return match ? decodeURIComponent(match[1]) : "";
 }
 
+function nextMonotonicRevision(current, incoming) {
+  const cur = Number(current) || 0;
+  const next = Number(incoming) || 0;
+  return next > cur ? next : cur;
+}
+
 function rememberProjectRevision(projectId, value) {
   const revision = Number(value?.revision ?? value);
-  if (projectId && revision > 0) projectRevisionCache.set(projectId, revision);
+  if (!projectId || !(revision > 0)) return;
+  projectRevisionCache.set(
+    projectId,
+    nextMonotonicRevision(projectRevisionCache.get(projectId), revision),
+  );
 }
 
 function rememberClientRevision(token, value) {
   const revision = Number(value?.revision ?? value);
-  if (token && revision > 0) clientRevisionCache.set(token, revision);
+  if (!token || !(revision > 0)) return;
+  clientRevisionCache.set(
+    token,
+    nextMonotonicRevision(clientRevisionCache.get(token), revision),
+  );
 }
 
 export function getCachedProjectRevision(projectId) {
@@ -30,6 +46,15 @@ export function getCachedProjectRevision(projectId) {
 
 export function getCachedClientRevision(token) {
   return clientRevisionCache.get(token) || null;
+}
+
+/** Same-session write handoff: never decrease the known revision. */
+export function setCachedProjectRevision(projectId, value) {
+  rememberProjectRevision(projectId, value);
+}
+
+export function setCachedClientRevision(token, value) {
+  rememberClientRevision(token, value);
 }
 
 export function getAdminKey() {
@@ -59,51 +84,64 @@ export async function fetchAdminImageBlob(accessUrl) {
 }
 
 async function request(path, { method = "GET", body, admin = true, token } = {}) {
-  const headers = { "Content-Type": "application/json" };
-  if (admin) {
-    const key = getAdminKey();
-    if (key) headers["X-Admin-Key"] = key;
-  }
-  if (token) headers["X-Client-Token"] = token;
+  const run = async () => {
+    const headers = { "Content-Type": "application/json" };
+    if (admin) {
+      const key = getAdminKey();
+      if (key) headers["X-Admin-Key"] = key;
+    }
+    if (token) headers["X-Client-Token"] = token;
 
-  const projectId = projectIdFromPath(path);
-  let effectiveBody = body;
-  if (admin && projectId && method !== "GET" && method !== "DELETE" && body && typeof body === "object" && body.expectedRevision == null) {
-    effectiveBody = { ...body, expectedRevision: projectRevisionCache.get(projectId) };
-  }
-  if (!admin && token && method !== "GET" && body && typeof body === "object" && body.expectedRevision == null) {
-    effectiveBody = { ...body, expectedRevision: clientRevisionCache.get(token) };
-  }
-  const res = await fetch(`${API}${path}`, {
-    method,
-    headers,
-    body: effectiveBody != null ? JSON.stringify(effectiveBody) : undefined,
-    // Cookie sessions need credentials on admin calls; client-token mode stays same-origin.
-    credentials: admin ? "include" : "same-origin",
-  });
+    const projectId = projectIdFromPath(path);
+    // Bind expectedRevision at execution time (after any same-session predecessor).
+    let effectiveBody = body;
+    if (admin && projectId && method !== "GET" && method !== "DELETE" && body && typeof body === "object" && body.expectedRevision == null) {
+      effectiveBody = { ...body, expectedRevision: projectRevisionCache.get(projectId) };
+    }
+    if (!admin && token && method !== "GET" && body && typeof body === "object" && body.expectedRevision == null) {
+      effectiveBody = { ...body, expectedRevision: clientRevisionCache.get(token) };
+    }
+    const res = await fetch(`${API}${path}`, {
+      method,
+      headers,
+      body: effectiveBody != null ? JSON.stringify(effectiveBody) : undefined,
+      // Cookie sessions need credentials on admin calls; client-token mode stays same-origin.
+      credentials: admin ? "include" : "same-origin",
+    });
 
-  if (res.status === 204) return null;
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    const payload = data?.error && typeof data.error === "object" ? data.error : data;
-    const err = new Error(payload?.message || data.error || `HTTP ${res.status}`);
-    err.status = res.status;
-    if (payload?.code) err.code = payload.code;
-    else if (typeof data.error === "string" && /^[A-Z0-9_]+$/.test(data.error)) err.code = data.error;
-    if (payload?.projectId) err.projectId = payload.projectId;
-    if (payload?.expectedRevision != null) err.expectedRevision = payload.expectedRevision;
-    if (payload?.currentRevision != null) err.currentRevision = payload.currentRevision;
-    if (data.problems) err.problems = data.problems;
-    if (payload?.references || data.references) err.references = payload?.references || data.references;
-    throw err;
+    if (res.status === 204) return null;
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const payload = data?.error && typeof data.error === "object" ? data.error : data;
+      const err = new Error(payload?.message || data.error || `HTTP ${res.status}`);
+      err.status = res.status;
+      if (payload?.code) err.code = payload.code;
+      else if (typeof data.error === "string" && /^[A-Z0-9_]+$/.test(data.error)) err.code = data.error;
+      if (payload?.projectId) err.projectId = payload.projectId;
+      if (payload?.expectedRevision != null) err.expectedRevision = payload.expectedRevision;
+      if (payload?.currentRevision != null) err.currentRevision = payload.currentRevision;
+      if (data.problems) err.problems = data.problems;
+      if (payload?.references || data.references) err.references = payload?.references || data.references;
+      throw err;
+    }
+    if (Array.isArray(data)) {
+      for (const project of data) rememberProjectRevision(project?.id, project);
+    } else {
+      rememberProjectRevision(projectId || data?.id || data?.projectId || data?.project?.id, data?.project || data);
+      if (token) rememberClientRevision(token, data);
+    }
+    return data;
+  };
+
+  // Same client session: serialize writes so request B cannot pre-bind stale R.
+  if (!admin && token && method !== "GET" && method !== "HEAD") {
+    const previous = clientWriteTails.get(token) || Promise.resolve();
+    const next = previous.catch(() => {}).then(run);
+    clientWriteTails.set(token, next.catch(() => {}));
+    return next;
   }
-  if (Array.isArray(data)) {
-    for (const project of data) rememberProjectRevision(project?.id, project);
-  } else {
-    rememberProjectRevision(projectId || data?.id || data?.projectId || data?.project?.id, data?.project || data);
-    if (token) rememberClientRevision(token, data);
-  }
-  return data;
+
+  return run();
 }
 
 function adminFetchHeaders(extra = {}) {

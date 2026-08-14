@@ -247,6 +247,17 @@ function mutateWithRevision(projectId, expectedValue, callback) {
 
 function revisionErrorResponse(res, error) {
   if (error?.code !== PROJECT_REVISION_CONFLICT) return false;
+  // Minimal structured diagnostics — no bodies, tokens, or PII.
+  try {
+    console.warn(JSON.stringify({
+      type: "PROJECT_REVISION_CONFLICT",
+      projectId: error.projectId,
+      expectedRevision: error.expectedRevision,
+      serverRevision: error.currentRevision,
+    }));
+  } catch {
+    /* ignore logging failures */
+  }
   res.status(409).json({ error: {
     code: error.code,
     projectId: error.projectId,
