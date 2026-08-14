@@ -2,14 +2,26 @@ import {
   bulkPatchItemsWithFallback,
   refreshItemsFromMaterialWithFallback,
 } from "./projectItemApiFallback.js";
+import { createRevisionWriteQueue } from "./revisionWriteQueue.js";
 
 const API = (import.meta.env.VITE_API_URL || import.meta.env.BASE_URL || "").replace(/\/$/, "");
 
 const ADMIN_KEY_STORAGE = "daogreen-admin-key";
 const projectRevisionCache = new Map();
 const clientRevisionCache = new Map();
-/** Serialize same-token client mutations so expectedRevision is bound at execution time. */
-const clientWriteTails = new Map();
+// Updated only by accepted writes in this runtime. GET observations never grant
+// permission to rebase a client mutation that was built on an older revision.
+const clientSameSessionRevision = new Map();
+const clientWriteQueue = createRevisionWriteQueue({
+  getBasisRevision: (token) => clientRevisionCache.get(token),
+  getSameSessionRevision: (token) => clientSameSessionRevision.get(token),
+  onSuccess: (_result, token, revision) => {
+    clientSameSessionRevision.set(
+      token,
+      nextMonotonicRevision(clientSameSessionRevision.get(token), revision),
+    );
+  },
+});
 
 function projectIdFromPath(path) {
   const match = String(path).match(/^\/api\/projects\/([^/?]+)/);
@@ -84,7 +96,7 @@ export async function fetchAdminImageBlob(accessUrl) {
 }
 
 async function request(path, { method = "GET", body, admin = true, token } = {}) {
-  const run = async () => {
+  const run = async (expectedRevisionOverride) => {
     const headers = { "Content-Type": "application/json" };
     if (admin) {
       const key = getAdminKey();
@@ -98,8 +110,13 @@ async function request(path, { method = "GET", body, admin = true, token } = {})
     if (admin && projectId && method !== "GET" && method !== "DELETE" && body && typeof body === "object" && body.expectedRevision == null) {
       effectiveBody = { ...body, expectedRevision: projectRevisionCache.get(projectId) };
     }
-    if (!admin && token && method !== "GET" && body && typeof body === "object" && body.expectedRevision == null) {
-      effectiveBody = { ...body, expectedRevision: clientRevisionCache.get(token) };
+    if (!admin && token && method !== "GET" && body && typeof body === "object") {
+      effectiveBody = {
+        ...body,
+        expectedRevision: expectedRevisionOverride
+          ?? body.expectedRevision
+          ?? clientRevisionCache.get(token),
+      };
     }
     const res = await fetch(`${API}${path}`, {
       method,
@@ -135,10 +152,10 @@ async function request(path, { method = "GET", body, admin = true, token } = {})
 
   // Same client session: serialize writes so request B cannot pre-bind stale R.
   if (!admin && token && method !== "GET" && method !== "HEAD") {
-    const previous = clientWriteTails.get(token) || Promise.resolve();
-    const next = previous.catch(() => {}).then(run);
-    clientWriteTails.set(token, next.catch(() => {}));
-    return next;
+    return clientWriteQueue.run(token, run, {
+      basisRevision: body?.expectedRevision ?? clientRevisionCache.get(token),
+      allowSameSessionHandoff: true,
+    });
   }
 
   return run();
@@ -326,10 +343,10 @@ export const api = {
 
   getClientProject: (token) =>
     request(`/api/client/p/${encodeURIComponent(token)}`, { admin: false, token }),
-  patchClientItem: (token, itemId, patch) =>
+  patchClientItem: (token, itemId, patch, basisRevision) =>
     request(`/api/client/p/${encodeURIComponent(token)}/items/${encodeURIComponent(itemId)}`, {
       method: "PATCH",
-      body: patch,
+      body: { ...patch, expectedRevision: basisRevision ?? patch?.expectedRevision },
       admin: false,
       token,
     }),

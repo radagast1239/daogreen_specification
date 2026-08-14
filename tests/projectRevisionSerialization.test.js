@@ -4,6 +4,12 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createItemPatchQueue } from "../src/store/itemPatchQueue.js";
+import { createRevisionWriteQueue } from "../src/lib/revisionWriteQueue.js";
+import {
+  acceptProjectList,
+  acceptProjectSnapshot,
+  reducer,
+} from "../src/store/StoreContext.jsx";
 
 const storage = new Map();
 globalThis.localStorage = {
@@ -22,28 +28,23 @@ function deferred() {
 const nextTurn = () => new Promise((r) => setTimeout(r, 0));
 
 function createAdminWriteGate({ getRevision, setRevision, onConflict }) {
-  const tails = new Map();
-  function runProjectWrite(projectId, sender) {
-    const previous = tails.get(projectId) || Promise.resolve();
-    const next = previous.catch(() => {}).then(async () => {
-      const expectedRevision = getRevision(projectId);
-      try {
-        const result = await sender(expectedRevision);
-        const revision = Number(result?.revision);
-        if (revision > 0) setRevision(projectId, revision);
-        return result;
-      } catch (error) {
-        onConflict?.(error, projectId);
-        throw error;
-      }
-    });
-    tails.set(projectId, next);
-    next.finally(() => {
-      if (tails.get(projectId) === next) tails.delete(projectId);
-    }).catch(() => {});
-    return next;
-  }
-  return { runProjectWrite };
+  const sameSession = new Map();
+  const queue = createRevisionWriteQueue({
+    getBasisRevision: getRevision,
+    getSameSessionRevision: (projectId) => sameSession.get(projectId),
+    onSuccess: (_result, projectId, revision) => {
+      sameSession.set(projectId, revision);
+      setRevision(projectId, revision);
+    },
+    onError: onConflict,
+  });
+  return {
+    runProjectWrite: (projectId, sender, options = {}) => queue.run(projectId, sender, {
+      allowSameSessionHandoff: true,
+      ...options,
+    }),
+    queue,
+  };
 }
 
 describe("same-session revision serialization", () => {
@@ -375,5 +376,215 @@ describe("same-session revision serialization", () => {
     await expect(
       runProjectWrite("p1", (expectedRevision) => api.patchItem("p1", "b", { status: "bought" }, expectedRevision)),
     ).resolves.toMatchObject({ revision: 11 });
+  });
+
+  it("FULL SNAPSHOT: keeps its construction basis and cannot overwrite a preceding item patch", async () => {
+    const server = { revision: 20, item: { id: "a", status: "not_bought", clientComment: "" } };
+    const snapshotBuiltAt20 = { item: { ...server.item } };
+    const sameSession = new Map();
+    const queue = createRevisionWriteQueue({
+      getBasisRevision: () => server.revision,
+      getSameSessionRevision: (id) => sameSession.get(id),
+      onSuccess: (_result, id, revision) => sameSession.set(id, revision),
+    });
+    const send = (expectedRevision, apply) => {
+      if (expectedRevision !== server.revision) {
+        throw Object.assign(new Error("conflict"), {
+          code: "PROJECT_REVISION_CONFLICT",
+          expectedRevision,
+          currentRevision: server.revision,
+        });
+      }
+      apply();
+      server.revision += 1;
+      return { revision: server.revision };
+    };
+
+    const patchA = queue.run(
+      "p1",
+      (expected) => send(expected, () => { server.item.status = "bought"; }),
+      { basisRevision: 20, allowSameSessionHandoff: true },
+    );
+    const staleSnapshotB = queue.run(
+      "p1",
+      (expected) => send(expected, () => { server.item = { ...snapshotBuiltAt20.item }; }),
+      { basisRevision: 20, allowSameSessionHandoff: false },
+    );
+
+    await expect(patchA).resolves.toMatchObject({ revision: 21 });
+    await expect(staleSnapshotB).rejects.toMatchObject({
+      code: "PROJECT_REVISION_CONFLICT",
+      expectedRevision: 20,
+      currentRevision: 21,
+    });
+    expect(server.item).toMatchObject({ status: "bought" });
+  });
+
+  it("EXTERNAL GET: observed revision cannot authorize a payload built on an older basis", async () => {
+    let observedRevision = 30;
+    let serverRevision = 30;
+    const queue = createRevisionWriteQueue({
+      getBasisRevision: () => observedRevision,
+      getSameSessionRevision: () => 0,
+    });
+    const localPayloadBasis = 30;
+
+    serverRevision = 31; // independent actor
+    observedRevision = 31; // optional GET observes it
+
+    await expect(queue.run("p1", async (expectedRevision) => {
+      if (expectedRevision !== serverRevision) {
+        throw Object.assign(new Error("conflict"), {
+          code: "PROJECT_REVISION_CONFLICT",
+          expectedRevision,
+          currentRevision: serverRevision,
+        });
+      }
+      return { revision: serverRevision + 1 };
+    }, {
+      basisRevision: localPayloadBasis,
+      allowSameSessionHandoff: true,
+    })).rejects.toMatchObject({
+      code: "PROJECT_REVISION_CONFLICT",
+      expectedRevision: 30,
+      currentRevision: 31,
+    });
+  });
+
+  it("SAME SESSION: field-scoped writes inherit only accepted write-chain revisions", async () => {
+    let serverRevision = 40;
+    const seen = [];
+    const sameSession = new Map();
+    const queue = createRevisionWriteQueue({
+      getBasisRevision: () => 40,
+      getSameSessionRevision: (id) => sameSession.get(id),
+      onSuccess: (_result, id, revision) => sameSession.set(id, revision),
+    });
+    const write = (expectedRevision) => {
+      seen.push(expectedRevision);
+      if (expectedRevision !== serverRevision) throw new Error("unexpected conflict");
+      serverRevision += 1;
+      return { revision: serverRevision };
+    };
+
+    await Promise.all([
+      queue.run("p1", write, { basisRevision: 40, allowSameSessionHandoff: true }),
+      queue.run("p1", write, { basisRevision: 40, allowSameSessionHandoff: true }),
+      queue.run("p1", write, { basisRevision: 40, allowSameSessionHandoff: true }),
+    ]);
+
+    expect(seen).toEqual([40, 41, 42]);
+    expect(serverRevision).toBe(43);
+  });
+
+  it("STORE: rejects lower-revision business snapshots per project and accepts equal revisions", () => {
+    const currentA = { id: "a", revision: 260, name: "authoritative", items: [{ id: "kept" }] };
+    const currentB = { id: "b", revision: 5, name: "old-b" };
+    const staleA = { id: "a", revision: 259, name: "stale", items: [] };
+    const equalB = { id: "b", revision: 5, name: "equal-replacement" };
+    const discoveredC = { id: "c", revision: 1, name: "new" };
+
+    expect(acceptProjectSnapshot(currentA, staleA)).toBe(currentA);
+    expect(acceptProjectSnapshot(currentB, equalB)).toBe(equalB);
+    expect(acceptProjectList(
+      [currentA, currentB],
+      [staleA, equalB, discoveredC],
+    )).toEqual([currentA, equalB, discoveredC]);
+
+    const afterLocalWrite = reducer(
+      { projects: [currentA], materials: [], ready: true },
+      { type: "PROJECT_ITEM_UPDATE", projectId: "a", itemId: "kept", item: { name: "local", revision: 261 } },
+    );
+    const afterLateGet = reducer(afterLocalWrite, {
+      type: "HYDRATE",
+      payload: { projects: [staleA] },
+    });
+    expect(afterLateGet.projects[0]).toEqual(afterLocalWrite.projects[0]);
+    expect(afterLateGet.projects[0]).toMatchObject({
+      revision: 261,
+      items: [{ id: "kept", name: "local" }],
+    });
+  });
+
+  it("CLIENT external actor: an observed GET cannot rebase an explicitly basis-bound local write", async () => {
+    let serverRevision = 50;
+    const sent = [];
+    vi.stubGlobal("fetch", vi.fn(async (_url, init = {}) => {
+      const method = init.method || "GET";
+      if (method === "GET") {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ project: { id: "p1" }, revision: serverRevision }),
+        };
+      }
+      const body = JSON.parse(init.body || "{}");
+      sent.push(body.expectedRevision);
+      if (body.expectedRevision !== serverRevision) {
+        return {
+          ok: false,
+          status: 409,
+          json: async () => ({ error: {
+            code: "PROJECT_REVISION_CONFLICT",
+            expectedRevision: body.expectedRevision,
+            currentRevision: serverRevision,
+          } }),
+        };
+      }
+      serverRevision += 1;
+      return { ok: true, status: 200, json: async () => ({ id: "a", revision: serverRevision }) };
+    }));
+    const { api } = await import("../src/lib/api.js");
+    await api.getClientProject("external-token");
+    const localBasis = 50;
+    serverRevision = 51;
+    await api.getClientProject("external-token");
+
+    await expect(api.patchClientItem(
+      "external-token",
+      "a",
+      { status: "bought" },
+      localBasis,
+    )).rejects.toMatchObject({ code: "PROJECT_REVISION_CONFLICT" });
+    expect(sent).toEqual([50]);
+  });
+
+  it("TAIL LIFECYCLE: different keys do not block and success/failure remove settled chains", async () => {
+    const queue = createRevisionWriteQueue({ getBasisRevision: () => 1 });
+    const holdA = deferred();
+    const a = queue.run("token-a", () => holdA.promise, { allowSameSessionHandoff: true });
+    const b = queue.run("token-b", async () => ({ revision: 2 }), { allowSameSessionHandoff: true });
+
+    await expect(b).resolves.toMatchObject({ revision: 2 });
+    expect(queue.has("token-a")).toBe(true);
+    holdA.resolve({ revision: 2 });
+    await a;
+    await nextTurn();
+    expect(queue.size()).toBe(0);
+
+    await expect(queue.run("token-fail", async () => {
+      throw new Error("network");
+    })).rejects.toThrow("network");
+    await nextTurn();
+    expect(queue.has("token-fail")).toBe(false);
+    await expect(queue.run("token-fail", async () => ({ revision: 2 }))).resolves.toMatchObject({ revision: 2 });
+  });
+
+  it("TAIL LIFECYCLE: an old finally cannot delete a newer same-key tail", async () => {
+    const queue = createRevisionWriteQueue({ getBasisRevision: () => 1 });
+    const firstGate = deferred();
+    const secondGate = deferred();
+    const first = queue.run("same-token", () => firstGate.promise, { allowSameSessionHandoff: true });
+    const second = queue.run("same-token", () => secondGate.promise, { allowSameSessionHandoff: true });
+
+    firstGate.resolve({ revision: 2 });
+    await first;
+    await nextTurn();
+    expect(queue.has("same-token")).toBe(true);
+
+    secondGate.resolve({ revision: 3 });
+    await second;
+    await nextTurn();
+    expect(queue.has("same-token")).toBe(false);
   });
 });

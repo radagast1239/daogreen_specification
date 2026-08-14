@@ -822,7 +822,11 @@ export default function ProjectBuilderPage() {
         builderSaveMode: "full",
       };
       if (loadedProjectId) {
-        const updated = await actions.projectUpdate(loadedProjectId, payload);
+        const updated = await actions.projectUpdate(
+          loadedProjectId,
+          payload,
+          { basisRevision: loadedProject?.revision },
+        );
         setLoadedProjectId(updated.id);
         setLoadedProject(updated);
         syncBuilderProjectUrl(updated.id, nextStep);
@@ -1032,7 +1036,7 @@ export default function ProjectBuilderPage() {
         try {
           await actions.projectUpdate(project.id, {
             manualParams: { ...(project.manualParams || {}), showCreateOnboarding: true },
-          });
+          }, { basisRevision: project.revision });
         } catch {
           /* non-fatal */
         }

@@ -76,7 +76,7 @@ export default function PlannerHubPage() {
         plan: attachDraft.plan,
         plannerAttachedAt: new Date().toISOString(),
         plannerAttachedFrom: attachDraft.id,
-      });
+      }, { basisRevision: project.revision });
       setAttachDraft(null);
       const del = window.confirm(
         `План привязан к «${project.name}». Удалить черновик из браузера?`,

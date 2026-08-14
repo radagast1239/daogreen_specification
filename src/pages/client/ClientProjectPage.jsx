@@ -273,7 +273,12 @@ export default function ClientProjectPage() {
       return { ...prev, project: { ...prev.project, items } };
     });
     try {
-      const updated = await actions.clientPatchItem(decodeURIComponent(token || ""), itemId, p);
+      const updated = await actions.clientPatchItem(
+        decodeURIComponent(token || ""),
+        itemId,
+        p,
+        data?.revision,
+      );
       if (updated?.id) {
         setData((prev) => {
           if (!prev?.project?.items) return prev;
@@ -297,7 +302,11 @@ export default function ClientProjectPage() {
       return { ...prev, project: { ...prev.project, items } };
     });
     try {
-      const result = await api.bulkPatchClientItems(decodeURIComponent(token || ""), { itemIds, patch: p });
+      const result = await api.bulkPatchClientItems(decodeURIComponent(token || ""), {
+        itemIds,
+        patch: p,
+        expectedRevision: data?.revision,
+      });
       const byId = new Map((result?.updated || []).map((it) => [it.id, it]));
       if (byId.size || result?.revision != null) {
         setData((prev) => {
@@ -318,7 +327,10 @@ export default function ClientProjectPage() {
 
   const proposeReplacement = async (body) => {
     try {
-      await api.proposeClientReplacement(decodeURIComponent(token || ""), replacementItem.id, body);
+      await api.proposeClientReplacement(decodeURIComponent(token || ""), replacementItem.id, {
+        ...body,
+        expectedRevision: data?.revision,
+      });
       await reloadClientProject();
     } catch (error) {
       if (handleClientWriteError(error)) return;

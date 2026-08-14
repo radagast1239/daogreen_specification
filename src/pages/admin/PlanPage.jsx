@@ -405,7 +405,11 @@ export default function PlanPage() {
     if (plannerPlanCorrupt) return;
     setSaved(false);
     const t = window.setTimeout(() => {
-      actions.projectUpdate(project.id, { plan })
+      actions.projectUpdate(
+        project.id,
+        { plan },
+        { basisRevision: project.revision },
+      )
         .then(() => setSaved(true))
         .catch((e) => console.error("Planner autosave failed", e));
     }, 700);
@@ -2644,7 +2648,7 @@ export default function PlanPage() {
         plan: snapshot,
         plannerAttachedAt: new Date().toISOString(),
         plannerAttachedFrom: draftId,
-      });
+      }, { basisRevision: targetProject.revision });
       setAttachOpen(false);
       const del = window.confirm(
         `План привязан к «${targetProject.name}». Удалить черновик из браузера?`,
@@ -3583,7 +3587,11 @@ export default function PlanPage() {
         setDraftMeta(nextDraft);
         alert(`Спецификация сформирована из черновика.\nПозиции: ${res.generatedCount}\nКомплекты: ${res.kitCount || 0}\nОбъекты: ${res.objectCount}\nТрассы: ${res.lineCount}\n\nПривяжите черновик к проекту, чтобы записать в таблицу.`);
       } else {
-        await actions.projectUpdate(project.id, { items: res.items, plan, plannerSyncAt: new Date().toISOString() });
+        await actions.projectUpdate(
+          project.id,
+          { items: res.items, plan, plannerSyncAt: new Date().toISOString() },
+          { basisRevision: project.revision },
+        );
         alert(`Спецификация обновлена из плана.\nПозиции: ${res.generatedCount}\nКомплекты: ${res.kitCount || 0}\nОбъекты: ${res.objectCount}\nТрассы: ${res.lineCount}\nСвязи: ${res.linkCount || 0}`);
       }
     } catch (e) {

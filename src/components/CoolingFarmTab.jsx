@@ -94,7 +94,7 @@ export default function CoolingFarmTab({
     if (!canPersist) return;
     await actions.projectUpdate(project.id, {
       manualParams: { ...baseParams, coolingFarm: inputs },
-    });
+    }, { basisRevision: project.revision });
     setSaved(true);
     setTimeout(() => setSaved(false), 2000);
   };

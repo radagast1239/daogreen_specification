@@ -215,7 +215,10 @@ export default function SpecEditorPage() {
     setCurrencySaving(true);
     try {
       const fields = currencyFieldsForApi(currencyValue);
-      await actions.projectUpdate(project.id, fields);
+      await actions.projectUpdate(project.id, fields, {
+        basisRevision: project.revision,
+        allowSameSessionHandoff: true,
+      });
       setCurrencyDraft(null);
       success("Валюта проекта сохранена");
     } catch (e) {
@@ -363,7 +366,7 @@ export default function SpecEditorPage() {
       .catch((e) => error(e.message || "Не удалось сохранить позицию"));
 
   const saveRooms = async (rooms) => {
-    await actions.projectUpdate(project.id, { rooms });
+    await actions.projectUpdate(project.id, { rooms }, { basisRevision: project.revision });
     await syncRoomAcSpecItems({ ...project, rooms }, rooms, actions);
   };
 
@@ -404,7 +407,11 @@ export default function SpecEditorPage() {
 
   const saveManualParam = (key, value) => {
     const mp = project.manualParams && typeof project.manualParams === "object" ? project.manualParams : {};
-    return actions.projectUpdate(project.id, { manualParams: { ...mp, [key]: value } });
+    return actions.projectUpdate(
+      project.id,
+      { manualParams: { ...mp, [key]: value } },
+      { basisRevision: project.revision },
+    );
   };
 
   const changeMarketScope = async (nextScope) => {
@@ -421,7 +428,10 @@ export default function SpecEditorPage() {
     }
     setMarketSaving(true);
     try {
-      await actions.projectUpdate(project.id, { marketScope: nextScope });
+      await actions.projectUpdate(project.id, { marketScope: nextScope }, {
+        basisRevision: project.revision,
+        allowSameSessionHandoff: true,
+      });
       success("Рынок проекта обновлён");
     } catch (e) {
       // The project row is rejected as a whole, so the stored market still
@@ -448,11 +458,19 @@ export default function SpecEditorPage() {
 
   const saveFloorPlanUrl = (url, meta = {}) => {
     const mp = project.manualParams && typeof project.manualParams === "object" ? project.manualParams : {};
-    return actions.projectUpdate(project.id, { manualParams: setFloorPlanUrl(mp, url, meta) });
+    return actions.projectUpdate(
+      project.id,
+      { manualParams: setFloorPlanUrl(mp, url, meta) },
+      { basisRevision: project.revision },
+    );
   };
   const saveFloorPlanTitle = (title) => {
     const mp = project.manualParams && typeof project.manualParams === "object" ? project.manualParams : {};
-    return actions.projectUpdate(project.id, { manualParams: setFloorPlanTitle(mp, title) });
+    return actions.projectUpdate(
+      project.id,
+      { manualParams: setFloorPlanTitle(mp, title) },
+      { basisRevision: project.revision },
+    );
   };
   const doPublishVersion = async (force = false, releaseComment = "") => {
     try {
@@ -610,7 +628,7 @@ export default function SpecEditorPage() {
     try {
       await actions.projectUpdate(project.id, {
         manualParams: { ...(project.manualParams || {}), showCreateOnboarding: false },
-      });
+      }, { basisRevision: project.revision });
     } catch {
       /* banner already closed locally */
     }
@@ -645,7 +663,10 @@ export default function SpecEditorPage() {
 
     setStatusSaving(true);
     try {
-      await actions.projectUpdate(project.id, { status: next });
+      await actions.projectUpdate(project.id, { status: next }, {
+        basisRevision: project.revision,
+        allowSameSessionHandoff: true,
+      });
       success(`Статус: ${getProjectStatusLabel(next)}`);
     } catch (e) {
       error(e.message || "Не удалось сохранить статус");
@@ -669,7 +690,11 @@ export default function SpecEditorPage() {
       const outcome = await applyResidualFrameBomTwinRepair({
         project,
         deleteItem: (projectId, itemId) => actions.itemDelete(projectId, itemId),
-        updateProject: (projectId, patch) => actions.projectUpdate(projectId, patch),
+        updateProject: (projectId, patch) => actions.projectUpdate(
+          projectId,
+          patch,
+          { basisRevision: project.revision },
+        ),
         loadProject: (projectId) => actions.loadProject(projectId),
       });
       success(`Удалено дублей: ${outcome.summary?.removedCount || 0}`);
@@ -1243,7 +1268,11 @@ export default function SpecEditorPage() {
             onFloorPlanChange={saveFloorPlanUrl}
             onFloorPlanTitleChange={saveFloorPlanTitle}
             manualParams={project.manualParams}
-            onManualParamsChange={(mp) => actions.projectUpdate(project.id, { manualParams: mp })}
+            onManualParamsChange={(mp) => actions.projectUpdate(
+              project.id,
+              { manualParams: mp },
+              { basisRevision: project.revision },
+            )}
             highlightItemId={highlightItemId}
             inspectItemRequest={inspectItemRequest}
             onInspectItemRequestHandled={() => setInspectItemRequest(null)}
@@ -1304,7 +1333,7 @@ export default function SpecEditorPage() {
                   coolingPower: coolingKw,
                   coolingBtu,
                 },
-              });
+              }, { basisRevision: project.revision });
             }}
             rooms={coolingRooms}
             activeRoomId={effectiveCoolingRoomId}

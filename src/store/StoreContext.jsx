@@ -2,7 +2,7 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useR
 import { buildReferenceData } from "../lib/referenceData.js";
 import { applyClientSectionsFromSettings } from "../lib/clientSectionsConfig.js";
 import { buildItemsFromModules } from "../lib/apiHelpers.js";
-import { api as apiClient, getCachedProjectRevision, setCachedProjectRevision } from "../lib/api.js";
+import { api as apiClient, setCachedProjectRevision } from "../lib/api.js";
 import {
   reconcileItemClientVisibilityFlags,
   reconcileProjectItemsVisibility,
@@ -10,6 +10,7 @@ import {
 } from "../../shared/itemTypes.js";
 import { patchTouchesClientDelivery } from "../../shared/projectPublishedRelease.js";
 import { createItemPatchQueue } from "./itemPatchQueue.js";
+import { createRevisionWriteQueue } from "../lib/revisionWriteQueue.js";
 import { Modal } from "../components/ui.jsx";
 import { reconcileItemCatalogFields } from "../../shared/itemTypes.js";
 import { createDebouncedTask } from "../lib/debouncedTask.js";
@@ -18,6 +19,23 @@ export { buildItemsFromModules };
 
 const StoreContext = createContext(null);
 
+function incomingProjectIsOlder(current, incoming) {
+  const currentRevision = Number(current?.revision) || 0;
+  const incomingRevision = Number(incoming?.revision) || 0;
+  return currentRevision > 0 && incomingRevision > 0 && incomingRevision < currentRevision;
+}
+
+export function acceptProjectSnapshot(current, incoming) {
+  return incomingProjectIsOlder(current, incoming) ? current : incoming;
+}
+
+export function acceptProjectList(currentProjects = [], incomingProjects = []) {
+  const currentById = new Map((currentProjects || []).map((project) => [project.id, project]));
+  return (incomingProjects || []).map((incoming) =>
+    acceptProjectSnapshot(currentById.get(incoming?.id), incoming)
+  );
+}
+
 function reconcileStoredItem(item, materials = []) {
   const material = item?.materialId
     ? materials.find((m) => m.id === item.materialId)
@@ -25,10 +43,17 @@ function reconcileStoredItem(item, materials = []) {
   return reconcileItemClientVisibilityFlags(reconcileItemCatalogFields(item, material), material);
 }
 
-function reducer(state, action) {
+export function reducer(state, action) {
   switch (action.type) {
     case "HYDRATE":
-      return { ...state, ...action.payload, ready: true };
+      return {
+        ...state,
+        ...action.payload,
+        ...(Array.isArray(action.payload?.projects)
+          ? { projects: acceptProjectList(state.projects, action.payload.projects) }
+          : {}),
+        ready: true,
+      };
     case "SET_LOADING":
       return { ...state, loading: action.loading };
     case "SET_ERROR":
@@ -38,11 +63,13 @@ function reducer(state, action) {
     case "MODULES_SET":
       return { ...state, modules: action.modules, modulesLoaded: true };
     case "PROJECTS_SET":
-      return { ...state, projects: action.projects };
+      return { ...state, projects: acceptProjectList(state.projects, action.projects) };
     case "PROJECT_SET":
       return {
         ...state,
-        projects: state.projects.map((p) => (p.id === action.project.id ? action.project : p)),
+        projects: state.projects.map((p) =>
+          p.id === action.project.id ? acceptProjectSnapshot(p, action.project) : p
+        ),
       };
     case "DASHBOARD_SET":
       return { ...state, dashboard: action.dashboard };
@@ -168,7 +195,11 @@ function reducer(state, action) {
       };
     }
     case "PROJECT_ENSURE": {
-      const project = reconcileProjectItemsVisibility(action.project, state.materials);
+      const existing = state.projects.find((p) => p.id === action.project?.id);
+      const accepted = acceptProjectSnapshot(existing, action.project);
+      const project = accepted === existing
+        ? existing
+        : reconcileProjectItemsVisibility(accepted, state.materials);
       return state.projects.some((p) => p.id === project.id)
         ? {
             ...state,
@@ -216,7 +247,8 @@ export function StoreProvider({ children }) {
   const stateRef = useRef(state);
   stateRef.current = state;
   const revisionRef = useRef(new Map());
-  const projectWriteTailsRef = useRef(new Map());
+  const sameSessionRevisionRef = useRef(new Map());
+  const projectWriteQueueRef = useRef(null);
   const [revisionConflict, setRevisionConflict] = useState(null);
   const [, tick] = useState(0);
   const materialsInflight = useRef(null);
@@ -224,11 +256,11 @@ export function StoreProvider({ children }) {
   const itemPatchQueueRef = useRef(null);
   const runProjectWriteRef = useRef(null);
 
-  const currentProjectRevision = useCallback((projectId) => {
-    const fromRef = revisionRef.current.has(projectId) ? Number(revisionRef.current.get(projectId)) : 0;
-    const fromCache = Number(getCachedProjectRevision(projectId)) || 0;
-    const fromState = Number(stateRef.current.projects.find((project) => project.id === projectId)?.revision) || 0;
-    return Math.max(fromRef, fromCache, fromState, 1);
+  const currentProjectBasisRevision = useCallback((projectId) => {
+    const fromState = Number(
+      stateRef.current.projects.find((project) => project.id === projectId)?.revision
+    ) || 0;
+    return Math.max(fromState, 1);
   }, []);
 
   const noteRevisionConflict = useCallback((error, projectId) => {
@@ -242,31 +274,24 @@ export function StoreProvider({ children }) {
     return true;
   }, []);
 
-  const runProjectWrite = useCallback((projectId, sender) => {
-    const previous = projectWriteTailsRef.current.get(projectId) || Promise.resolve();
-    const next = previous.catch(() => {}).then(async () => {
-      // Capture expectedRevision only when this write actually begins.
-      const expectedRevision = currentProjectRevision(projectId);
-      try {
-        const result = await sender(expectedRevision);
-        const revision = Number(result?.revision);
-        if (revision > 0) {
-          acceptLocalProjectRevision(revisionRef.current, projectId, revision);
-          dispatch({ type: "PROJECT_REVISION", id: projectId, revision });
-        }
-        return result;
-      } catch (error) {
-        // Failed write must not invent R+1 for followers in the same queue.
-        noteRevisionConflict(error, projectId);
-        throw error;
-      }
+  if (!projectWriteQueueRef.current) {
+    projectWriteQueueRef.current = createRevisionWriteQueue({
+      getBasisRevision: currentProjectBasisRevision,
+      getSameSessionRevision: (projectId) => sameSessionRevisionRef.current.get(projectId),
+      onSuccess: (_result, projectId, revision) => {
+        sameSessionRevisionRef.current.set(
+          projectId,
+          nextMonotonicRevision(sameSessionRevisionRef.current.get(projectId), revision),
+        );
+        acceptLocalProjectRevision(revisionRef.current, projectId, revision);
+        dispatch({ type: "PROJECT_REVISION", id: projectId, revision });
+      },
+      onError: noteRevisionConflict,
     });
-    projectWriteTailsRef.current.set(projectId, next);
-    next.finally(() => {
-      if (projectWriteTailsRef.current.get(projectId) === next) projectWriteTailsRef.current.delete(projectId);
-    }).catch(() => {});
-    return next;
-  }, [currentProjectRevision, noteRevisionConflict]);
+  }
+
+  const runProjectWrite = useCallback((projectId, sender, options) =>
+    projectWriteQueueRef.current.run(projectId, sender, options), []);
 
   runProjectWriteRef.current = runProjectWrite;
 
@@ -304,8 +329,10 @@ export function StoreProvider({ children }) {
 
   if (!itemPatchQueueRef.current) {
     itemPatchQueueRef.current = createItemPatchQueue({
-      send: ({ projectId, itemId, patch }) => runProjectWriteRef.current(projectId, (expectedRevision) =>
-        apiClient.patchItem(projectId, itemId, patch, expectedRevision)
+      send: ({ projectId, itemId, patch }) => runProjectWriteRef.current(
+        projectId,
+        (expectedRevision) => apiClient.patchItem(projectId, itemId, patch, expectedRevision),
+        { allowSameSessionHandoff: true },
       ),
       onOptimistic: ({ projectId, itemId, patch }) => {
         dispatch({ type: "PROJECT_ITEM_UPDATE", projectId, itemId, item: patch });
@@ -463,9 +490,11 @@ export function StoreProvider({ children }) {
         dispatch({ type: "PROJECT_PREPEND", project: p });
         return p;
       },
-      async projectUpdate(id, patch) {
-        const p = await runProjectWrite(id, (expectedRevision) =>
-          apiClient.updateProject(id, { ...patch, expectedRevision })
+      async projectUpdate(id, patch, writeOptions = {}) {
+        const p = await runProjectWrite(
+          id,
+          (expectedRevision) => apiClient.updateProject(id, { ...patch, expectedRevision }),
+          writeOptions,
         );
         dispatch({ type: "PROJECT_SET", project: p });
         return p;
@@ -480,13 +509,21 @@ export function StoreProvider({ children }) {
         return p;
       },
       async approveAll(id) {
-        const p = await runProjectWrite(id, (expectedRevision) => apiClient.approveAll(id, expectedRevision));
+        const p = await runProjectWrite(
+          id,
+          (expectedRevision) => apiClient.approveAll(id, expectedRevision),
+          { allowSameSessionHandoff: true },
+        );
         dispatch({ type: "PROJECT_SET", project: p });
         return p;
       },
       async createVersion(id, opts = {}) {
         try {
-          return await runProjectWrite(id, (expectedRevision) => apiClient.createVersion(id, opts, expectedRevision));
+          return await runProjectWrite(
+            id,
+            (expectedRevision) => apiClient.createVersion(id, opts, expectedRevision),
+            { allowSameSessionHandoff: true },
+          );
         } catch (e) {
           const err = new Error(e.message);
           if (e.problems) err.problems = e.problems;
@@ -494,19 +531,31 @@ export function StoreProvider({ children }) {
         }
       },
       async regenerateToken(id) {
-        const { clientToken } = await runProjectWrite(id, (expectedRevision) => apiClient.regenerateToken(id, expectedRevision));
+        const { clientToken } = await runProjectWrite(
+          id,
+          (expectedRevision) => apiClient.regenerateToken(id, expectedRevision),
+          { allowSameSessionHandoff: true },
+        );
         dispatch({ type: "PROJECT_TOKEN", id, clientToken });
         return clientToken;
       },
       async archiveProject(id) {
-        await runProjectWrite(id, (expectedRevision) => apiClient.archiveProject(id, expectedRevision));
+        await runProjectWrite(
+          id,
+          (expectedRevision) => apiClient.archiveProject(id, expectedRevision),
+          { allowSameSessionHandoff: true },
+        );
         dispatch({ type: "PROJECT_REMOVE", id });
       },
       async itemUpdate(projectId, itemId, patch) {
         return itemPatchQueueRef.current(`${projectId}:${itemId}`, { projectId, itemId, patch });
       },
       async itemAdd(projectId, item) {
-        const created = await runProjectWrite(projectId, (expectedRevision) => apiClient.addItem(projectId, item, expectedRevision));
+        const created = await runProjectWrite(
+          projectId,
+          (expectedRevision) => apiClient.addItem(projectId, item, expectedRevision),
+          { allowSameSessionHandoff: true },
+        );
         dispatch({ type: "PROJECT_ITEM_ADD", projectId, item: created });
         scheduleReleaseFlagsRefresh(projectId);
         return created;
@@ -517,15 +566,26 @@ export function StoreProvider({ children }) {
        * than patched optimistically — the identity fields all move together.
        */
       async itemReplaceMaterial(projectId, itemId, { materialId, allowUnitMismatch = false } = {}) {
-        const updated = await runProjectWrite(projectId, (expectedRevision) =>
-          apiClient.replaceItemMaterial(projectId, itemId, { materialId, allowUnitMismatch }, expectedRevision)
+        const updated = await runProjectWrite(
+          projectId,
+          (expectedRevision) => apiClient.replaceItemMaterial(
+            projectId,
+            itemId,
+            { materialId, allowUnitMismatch },
+            expectedRevision,
+          ),
+          { allowSameSessionHandoff: true },
         );
         dispatch({ type: "PROJECT_ITEM_UPDATE", projectId, itemId, item: updated });
         scheduleReleaseFlagsRefresh(projectId);
         return updated;
       },
       async itemDelete(projectId, itemId) {
-        await runProjectWrite(projectId, (expectedRevision) => apiClient.deleteItem(projectId, itemId, expectedRevision));
+        await runProjectWrite(
+          projectId,
+          (expectedRevision) => apiClient.deleteItem(projectId, itemId, expectedRevision),
+          { allowSameSessionHandoff: true },
+        );
         dispatch({ type: "PROJECT_ITEM_REMOVE", projectId, itemId });
         scheduleReleaseFlagsRefresh(projectId);
       },
@@ -543,8 +603,8 @@ export function StoreProvider({ children }) {
       applyItemsVisibilityPatch(projectId, itemIds, patch) {
         dispatch({ type: "PROJECT_ITEMS_VISIBILITY_PATCH", projectId, itemIds, patch });
       },
-      async clientPatchItem(token, itemId, patch) {
-        return apiClient.patchClientItem(token, itemId, patch);
+      async clientPatchItem(token, itemId, patch, basisRevision) {
+        return apiClient.patchClientItem(token, itemId, patch, basisRevision);
       },
       async loadClientProject(token) {
         return apiClient.getClientProject(token);
@@ -554,13 +614,21 @@ export function StoreProvider({ children }) {
         return { ok: false, code: "CLIENT_ENGINEERING_MUTATION_FORBIDDEN" };
       },
       async bulkPatchItems(projectId, body) {
-        return runProjectWrite(projectId, (expectedRevision) =>
-          apiClient.bulkPatchItems(projectId, { ...body, expectedRevision })
+        return runProjectWrite(
+          projectId,
+          (expectedRevision) => apiClient.bulkPatchItems(projectId, { ...body, expectedRevision }),
+          { allowSameSessionHandoff: true },
         );
       },
       async refreshItemsFromMaterial(projectId, body, context) {
-        const result = await runProjectWrite(projectId, (expectedRevision) =>
-          apiClient.refreshItemsFromMaterial(projectId, { ...body, expectedRevision }, context)
+        const result = await runProjectWrite(
+          projectId,
+          (expectedRevision) => apiClient.refreshItemsFromMaterial(
+            projectId,
+            { ...body, expectedRevision },
+            context,
+          ),
+          { allowSameSessionHandoff: true },
         );
         for (const it of result?.updated || []) {
           dispatch({ type: "PROJECT_ITEM_UPDATE", projectId, itemId: it.id, item: it });
@@ -568,18 +636,34 @@ export function StoreProvider({ children }) {
         return result;
       },
       async applySectionTemplate(projectId, body) {
-        return runProjectWrite(projectId, (expectedRevision) =>
-          apiClient.applySectionTemplate(projectId, { ...body, expectedRevision })
+        return runProjectWrite(
+          projectId,
+          (expectedRevision) => apiClient.applySectionTemplate(
+            projectId,
+            { ...body, expectedRevision },
+          ),
+          { allowSameSessionHandoff: true },
         );
       },
       async importFromProject(projectId, body) {
-        return runProjectWrite(projectId, (expectedRevision) =>
-          apiClient.importFromProject(projectId, { ...body, expectedRevision })
+        return runProjectWrite(
+          projectId,
+          (expectedRevision) => apiClient.importFromProject(
+            projectId,
+            { ...body, expectedRevision },
+          ),
+          { allowSameSessionHandoff: true },
         );
       },
       async reviewReplacement(projectId, itemId, body) {
-        return runProjectWrite(projectId, (expectedRevision) =>
-          apiClient.reviewReplacement(projectId, itemId, { ...body, expectedRevision })
+        return runProjectWrite(
+          projectId,
+          (expectedRevision) => apiClient.reviewReplacement(
+            projectId,
+            itemId,
+            { ...body, expectedRevision },
+          ),
+          { allowSameSessionHandoff: true },
         );
       },
       noteRevisionConflict,
@@ -653,7 +737,10 @@ export function useDispatch() {
       case "PROJECT_CREATE":
         return actions.projectCreate(action.project);
       case "PROJECT_UPDATE":
-        return actions.projectUpdate(action.id, action.patch);
+        return actions.projectUpdate(action.id, action.patch, {
+          basisRevision: action.basisRevision,
+          allowSameSessionHandoff: action.allowSameSessionHandoff === true,
+        });
       case "PROJECT_DELETE":
         return actions.projectDelete(action.id);
       case "PROJECT_DUPLICATE":

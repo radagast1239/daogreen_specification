@@ -185,7 +185,11 @@ export default function FramePdfButton({
         project,
         purchaseDraft,
         drawingContext: { ...drawingContext, projectId: drawingContext.projectId },
-        updateProject: (id, patch) => actions.projectUpdate(id, patch),
+        updateProject: (id, patch) => actions.projectUpdate(
+          id,
+          patch,
+          { basisRevision: project?.revision },
+        ),
         materials: catalog,
       });
       if (outcome.cancelled) return;

@@ -182,7 +182,7 @@ export default function MaterialChangesReviewPanel({
         ...(project.manualParams || {}),
         retainedCatalogFields: nextMap,
       },
-    });
+    }, { basisRevision: project.revision });
   };
 
   const refreshAfter = async () => {
@@ -219,13 +219,18 @@ export default function MaterialChangesReviewPanel({
       }
 
       if (catalogFields?.length) {
+        const authoritativeProject = await actions.loadProject(project.id);
         const { items: nextItems, updated: catUpdated, skipped } = applyProjectCatalogUpdates(
-          (await actions.loadProject(project.id))?.items || project.items,
+          authoritativeProject?.items || project.items,
           materials,
           { itemIds, fields: catalogFields }
         );
         if (catUpdated.length) {
-          await actions.projectUpdate(project.id, { items: nextItems });
+          await actions.projectUpdate(
+            project.id,
+            { items: nextItems },
+            { basisRevision: authoritativeProject?.revision ?? project.revision },
+          );
           updated += catUpdated.length;
         }
         alreadyCurrent += (skipped || []).filter((s) => s.reason === "no_changes").length;
