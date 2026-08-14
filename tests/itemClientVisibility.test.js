@@ -137,12 +137,14 @@ describe("item client visibility override", () => {
         approved: true,
         includedInProject: true,
         ...opts.body,
+        revision: 21,
       };
     });
 
     const res = await bulkPatchItemsWithFallback(request, "p1", {
       itemIds: ["it_fbom:d1:rack1:m034"],
       patch: { visibleToClient: true, visible: true, approved: true },
+      expectedRevision: 20,
     });
 
     expect(res.fallback).toBe(true);

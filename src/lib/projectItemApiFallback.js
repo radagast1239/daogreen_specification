@@ -10,15 +10,40 @@ function normalizeVisibilityPatch(patch = {}) {
   return { ...buildClientVisibilityPatch(patch.visibleToClient), ...patch };
 }
 
-async function patchItemSequential(request, projectId, { itemIds = [], patch = {} } = {}) {
+function requireRevision(value, code, message) {
+  const revision = Number(value);
+  if (Number.isInteger(revision) && revision > 0) return revision;
+  const error = new Error(message);
+  error.code = code;
+  throw error;
+}
+
+async function patchItemSequential(
+  request,
+  projectId,
+  { itemIds = [], patch = {}, expectedRevision } = {},
+) {
   const normalizedPatch = normalizeVisibilityPatch(patch);
   const updated = [];
   const skipped = [];
+  let chainRevision = requireRevision(
+    expectedRevision,
+    "PROJECT_REVISION_BASIS_REQUIRED",
+    "Sequential item fallback requires an explicit expectedRevision basis.",
+  );
   for (const itemId of itemIds) {
     try {
       const item = await request(
         `/api/projects/${projectId}/items/${encodeURIComponent(itemId)}`,
-        { method: "PATCH", body: normalizedPatch }
+        {
+          method: "PATCH",
+          body: { ...normalizedPatch, expectedRevision: chainRevision },
+        },
+      );
+      chainRevision = requireRevision(
+        item?.revision,
+        "PROJECT_REVISION_RESPONSE_INVALID",
+        "Sequential item fallback response did not include an authoritative revision.",
       );
       updated.push(applyClientVisibilityPatch({ ...item, ...normalizedPatch }, normalizedPatch));
     } catch (e) {
@@ -29,7 +54,7 @@ async function patchItemSequential(request, projectId, { itemIds = [], patch = {
       throw e;
     }
   }
-  return { updated, skipped, before: [], patch, fallback: true };
+  return { updated, skipped, before: [], patch, fallback: true, revision: chainRevision };
 }
 
 export async function bulkPatchItemsWithFallback(request, projectId, body = {}) {
@@ -67,6 +92,11 @@ export async function refreshItemsFromMaterialWithFallback(
   const itemById = new Map((items || []).map((it) => [it.id, it]));
   const updated = [];
   const skipped = [];
+  let chainRevision = requireRevision(
+    expectedRevision,
+    "PROJECT_REVISION_BASIS_REQUIRED",
+    "Sequential refresh fallback requires an explicit expectedRevision basis.",
+  );
 
   for (const itemId of itemIds) {
     const item = itemById.get(itemId);
@@ -81,10 +111,15 @@ export async function refreshItemsFromMaterialWithFallback(
     }
     const row = await request(`/api/projects/${projectId}/items/${encodeURIComponent(itemId)}`, {
       method: "PATCH",
-      body: patch,
+      body: { ...patch, expectedRevision: chainRevision },
     });
+    chainRevision = requireRevision(
+      row?.revision,
+      "PROJECT_REVISION_RESPONSE_INVALID",
+      "Sequential refresh fallback response did not include an authoritative revision.",
+    );
     updated.push(reconcileItemClientVisibilityFlags(row));
   }
 
-  return { updated, skipped, fallback: true };
+  return { updated, skipped, fallback: true, revision: chainRevision };
 }
