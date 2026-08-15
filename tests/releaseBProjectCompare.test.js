@@ -2,7 +2,10 @@
  * Release B — Compare Projects must pair by cross-project logical identity
  * and must not collapse legitimate multiplicity inside one project.
  */
-import { describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { compareProjectItems } from "../shared/projectCompare.js";
 import {
   projectItemCompareKey,
@@ -114,6 +117,26 @@ describe("Release B — Compare Projects logical pairing", () => {
     expect(cmp.counts.changed).toBe(0);
   });
 
+  it("5c. reverse order of the same value multiset reports no changes", () => {
+    const cmp = compareProjectItems(
+      [row({ id: "A1", qty: 2, price: 10 }), row({ id: "A2", qty: 9, price: 90 })],
+      [row({ id: "B1", qty: 9, price: 90 }), row({ id: "B2", qty: 2, price: 10 })],
+    );
+
+    expect(cmp.counts).toMatchObject({ added: 0, removed: 0, changed: 0 });
+  });
+
+  it("5d. reverse order preserves one exact pair and reports only one changed pair", () => {
+    const cmp = compareProjectItems(
+      [row({ id: "A1", qty: 2, price: 10 }), row({ id: "A2", qty: 9, price: 90 })],
+      [row({ id: "B1", qty: 9, price: 90 }), row({ id: "B2", qty: 3, price: 10 })],
+    );
+
+    expect(cmp.counts).toMatchObject({ added: 0, removed: 0, changed: 1 });
+    expect(cmp.changed[0]).toMatchObject({ id: "A1", otherId: "B2" });
+    expect(cmp.changed[0].diffs.map((diff) => diff.field)).toEqual(["qty"]);
+  });
+
   it("6. multiplicity 2 vs 1 gives one pair and one added", () => {
     const cmp = compareProjectItems(
       [row({ id: "A1" }), row({ id: "A2" })],
@@ -174,6 +197,32 @@ describe("Release B — Compare Projects logical pairing", () => {
     expect(cmp.counts.changed).toBe(1);
   });
 
+  it("9b. different Frame rack or bomKey remain logically distinct", () => {
+    const frame = (id, rack, bomKey) => ({
+      id,
+      materialId: "m1",
+      name: "Frame bolt",
+      module: rack,
+      section: rack,
+      qty: 4,
+      price: 10,
+      source: "frame_bom",
+      sourceKey: `frame_bom:fd_source:${rack}:${bomKey}`,
+      sourceObjectIds: { moduleRackKey: rack, bomKey },
+    });
+
+    for (const other of [
+      frame("B1", "mod:st_b", "bolt_m6x20"),
+      frame("B2", "mod:st_a", "bolt_m8x20"),
+    ]) {
+      const cmp = compareProjectItems(
+        [frame("A1", "mod:st_a", "bolt_m6x20")],
+        [other],
+      );
+      expect(cmp.counts).toMatchObject({ added: 1, removed: 1, changed: 0 });
+    }
+  });
+
   it("10. summary matchKey keeps its id-first UI contract", () => {
     const cmp = compareProjectItems([row({ id: "A1", qty: 2 })], [row({ id: "B1", qty: 3 })]);
     expect(cmp.changed[0].matchKey).toBe("id:A1");
@@ -216,5 +265,86 @@ describe("Release B — key contracts", () => {
     for (const variant of variants) {
       expect(projectItemCrossProjectKey(variant)).not.toBe(projectItemCrossProjectKey(base));
     }
+  });
+});
+
+describe("Release B — DB-backed Compare order independence", () => {
+  const tempDir = path.join(
+    os.tmpdir(),
+    `daogreen-release-b-compare-order-${Date.now()}-${Math.random().toString(16).slice(2)}`,
+  );
+  const tempDbPath = path.join(tempDir, "compare-order.db");
+  let db;
+  let loadProject;
+  let compareProjects;
+  let saveItemsAppend;
+
+  beforeAll(async () => {
+    fs.mkdirSync(tempDir, { recursive: true });
+    process.env.DATABASE_PATH = tempDbPath;
+    process.env.DB_PATH = tempDbPath;
+    process.env.NODE_ENV = "test";
+
+    const dbMod = await import("../backend/src/db.js");
+    const projectsMod = await import("../backend/src/routes/projects.js");
+    db = dbMod.db;
+    loadProject = dbMod.loadProject;
+    compareProjects = projectsMod.compareProjects;
+    saveItemsAppend = projectsMod.saveItemsAppend;
+    dbMod.initDb();
+
+    db.prepare(`
+      INSERT INTO materials (id, name, unit, category, base_price, module)
+      VALUES ('compare-m1', 'Compare bolt', 'шт.', 'Каркас', 10, 'general')
+    `).run();
+    for (const id of ["compare-order-a", "compare-order-b"]) {
+      db.prepare(`
+        INSERT INTO projects (
+          id, name, client_token, city, status, manual_params, revision,
+          selected_modules, stellage_configs
+        ) VALUES (?, ?, ?, 'Москва', 'draft', '{}', 1, '[]', '[]')
+      `).run(id, id, `token-${id}`);
+    }
+
+    const dbRow = (id, qty, price, sortOrder) => row({
+      id,
+      materialId: "compare-m1",
+      name: "Compare bolt",
+      qty,
+      price,
+      extra: {
+        unit: "шт.",
+        includedInProject: true,
+        visibleToClient: true,
+        visible: true,
+        approved: true,
+        enabled: true,
+        itemType: "material",
+        itemRole: "purchase",
+        status: "not_bought",
+        sortOrder,
+      },
+    });
+    saveItemsAppend("compare-order-a", [dbRow("A1", 2, 10, 0), dbRow("A2", 9, 90, 1)], {
+      project: loadProject("compare-order-a"),
+      operation: "release_b_compare_order_test_seed",
+    });
+    saveItemsAppend("compare-order-b", [dbRow("B1", 9, 90, 0), dbRow("B2", 2, 10, 1)], {
+      project: loadProject("compare-order-b"),
+      operation: "release_b_compare_order_test_seed",
+    });
+  });
+
+  afterAll(() => {
+    try { db?.close(); } catch { /* already closed */ }
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  it("reloads reversed persistence order through compareProjects without false changes", () => {
+    const first = compareProjects("compare-order-a", "compare-order-b");
+    const second = compareProjects("compare-order-a", "compare-order-b");
+
+    expect(first.counts).toMatchObject({ added: 0, removed: 0, changed: 0 });
+    expect(second).toEqual(first);
   });
 });

@@ -65,6 +65,57 @@ function diffFields(it, prev) {
   return diffs;
 }
 
+function comparisonValueKey(it) {
+  return JSON.stringify(
+    TRACK_FIELDS.map((field) => {
+      const value = fieldValue(it, field);
+      return field.type === "number"
+        ? Number(value) || 0
+        : String(value ?? "").trim();
+    }),
+  );
+}
+
+function groupByComparisonValue(rows) {
+  const groups = new Map();
+  for (const row of rows || []) {
+    const key = comparisonValueKey(row);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(row);
+  }
+  return groups;
+}
+
+/** Pair one logical bucket without using DB order, sortOrder or physical ids. */
+function pairLogicalBucket(baseRows, otherRows) {
+  const baseGroups = groupByComparisonValue(baseRows);
+  const otherGroups = groupByComparisonValue(otherRows);
+  const valueKeys = [...new Set([...baseGroups.keys(), ...otherGroups.keys()])].sort();
+  const remainingBase = [];
+  const remainingOther = [];
+
+  // Cancel all rows that are already equal under the existing comparison contract.
+  for (const key of valueKeys) {
+    const baseGroup = baseGroups.get(key) || [];
+    const otherGroup = otherGroups.get(key) || [];
+    const unchanged = Math.min(baseGroup.length, otherGroup.length);
+    remainingBase.push(...baseGroup.slice(unchanged));
+    remainingOther.push(...otherGroup.slice(unchanged));
+  }
+
+  // valueKeys are canonical TRACK_FIELDS representations, so the remaining
+  // sequences are deterministic without persistence order or physical ids.
+  const paired = Math.min(remainingBase.length, remainingOther.length);
+  return {
+    pairs: Array.from({ length: paired }, (_, index) => [
+      remainingBase[index],
+      remainingOther[index],
+    ]),
+    unpairedBase: remainingBase.slice(paired),
+    unpairedOther: remainingOther.slice(paired),
+  };
+}
+
 /**
  * @param baseItems — текущий проект
  * @param otherItems — прошлый проект для сравнения
@@ -81,12 +132,8 @@ export function compareProjectItems(baseItems, otherItems) {
 
   for (const [key, baseRows] of baseBuckets) {
     const otherRows = otherBuckets.get(key) || [];
-    // Детерминированное сопоставление по позиции: строки приходят из loadProjectItems,
-    // упорядоченные по sort_order/module/name.
-    const paired = Math.min(baseRows.length, otherRows.length);
-    for (let i = 0; i < paired; i += 1) {
-      const it = baseRows[i];
-      const prev = otherRows[i];
+    const pairing = pairLogicalBucket(baseRows, otherRows);
+    for (const [it, prev] of pairing.pairs) {
       const diffs = diffFields(it, prev);
       if (diffs.length) {
         changed.push({
@@ -97,14 +144,13 @@ export function compareProjectItems(baseItems, otherItems) {
         });
       }
     }
-    for (let i = paired; i < baseRows.length; i += 1) added.push(itemSummary(baseRows[i]));
+    for (const it of pairing.unpairedBase) added.push(itemSummary(it));
+    for (const it of pairing.unpairedOther) removed.push(itemSummary(it));
   }
 
   for (const [key, otherRows] of otherBuckets) {
-    const baseRows = baseBuckets.get(key) || [];
-    for (let i = baseRows.length; i < otherRows.length; i += 1) {
-      removed.push(itemSummary(otherRows[i]));
-    }
+    if (baseBuckets.has(key)) continue;
+    for (const it of otherRows) removed.push(itemSummary(it));
   }
 
   return {
