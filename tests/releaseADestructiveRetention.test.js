@@ -11,8 +11,16 @@
  */
 import { describe, it, expect, beforeAll, beforeEach, afterAll, vi } from "vitest";
 import fs from "fs";
+import http from "http";
 import os from "os";
 import path from "path";
+import { createRequire } from "module";
+import { fileURLToPath } from "url";
+
+const require = createRequire(
+  path.join(path.dirname(fileURLToPath(import.meta.url)), "../backend/package.json"),
+);
+const express = require("express");
 
 const testId = `${Date.now()}-${Math.random().toString(16).slice(2)}`;
 const tempDir = path.join(os.tmpdir(), `daogreen-release-a-${testId}`);
@@ -24,10 +32,13 @@ let saveItems;
 let deleteProject;
 let PROJECT_HAS_PUBLISHED_RELEASES;
 let assertCanDeleteOrOverwriteAsset;
+let findPublishedAssetReferences;
 let isAssetPinnedByPublishedRelease;
 let pinClientDocumentsForRelease;
 let beginPublicationAssetScope;
 let buildReleaseSnapshotPayload;
+let adminRouter;
+let frameDrawingsRouter;
 
 const item = (id) => ({
   id,
@@ -101,6 +112,48 @@ function publishWithDocuments(projectId, versionId, liveDocs, versionNumber = 1)
   return { manifest, snapshot };
 }
 
+/** Persist a supported release_v4 shape without normalizing its raw manifest first. */
+function insertRawRelease(projectId, versionId, documentManifest, versionNumber = 1) {
+  const project = loadProject(projectId);
+  const snapshot = buildReleaseSnapshotPayload(project, project.items, {
+    documentManifest: [],
+    publishedAt: new Date().toISOString(),
+  });
+  snapshot.documentManifest = documentManifest;
+  db.prepare(`
+    INSERT INTO spec_versions (id, project_id, version_number, created_by, summary, snapshot, release_comment)
+    VALUES (?, ?, ?, 'test', '', ?, NULL)
+  `).run(versionId, projectId, versionNumber, JSON.stringify(snapshot));
+  return snapshot;
+}
+
+function httpRequest(app, method, urlPath) {
+  return new Promise((resolve, reject) => {
+    const server = app.listen(0, "127.0.0.1", () => {
+      const { port } = server.address();
+      const req = http.request(
+        { hostname: "127.0.0.1", port, path: urlPath, method },
+        (res) => {
+          const chunks = [];
+          res.on("data", (chunk) => chunks.push(chunk));
+          res.on("end", () => {
+            const text = Buffer.concat(chunks).toString("utf8");
+            let body = null;
+            try {
+              body = text ? JSON.parse(text) : null;
+            } catch {
+              body = text;
+            }
+            server.close(() => resolve({ status: res.statusCode, body }));
+          });
+        },
+      );
+      req.on("error", (error) => server.close(() => reject(error)));
+      req.end();
+    });
+  });
+}
+
 const counts = () => ({
   projects: db.prepare("SELECT COUNT(*) c FROM projects").get().c,
   versions: db.prepare("SELECT COUNT(*) c FROM spec_versions").get().c,
@@ -128,10 +181,13 @@ beforeAll(async () => {
   deleteProject = projectsMod.deleteProject;
   PROJECT_HAS_PUBLISHED_RELEASES = projectsMod.PROJECT_HAS_PUBLISHED_RELEASES;
   assertCanDeleteOrOverwriteAsset = retentionMod.assertCanDeleteOrOverwriteAsset;
+  findPublishedAssetReferences = retentionMod.findPublishedAssetReferences;
   isAssetPinnedByPublishedRelease = retentionMod.isAssetPinnedByPublishedRelease;
   pinClientDocumentsForRelease = pinMod.pinClientDocumentsForRelease;
   beginPublicationAssetScope = stageMod.beginPublicationAssetScope;
   buildReleaseSnapshotPayload = releaseMod.buildReleaseSnapshotPayload;
+  adminRouter = (await import("../backend/src/routes/admin.js")).default;
+  frameDrawingsRouter = (await import("../backend/src/routes/frameDrawings.js")).default;
   (await import("../backend/src/services/activityLog.js")).initActivityLog();
   dbMod.initDb();
 });
@@ -287,6 +343,163 @@ describe("N-02 — plain document retention identity", () => {
     );
   });
 
+  it("modern sourceFileId is authoritative when manifest id mismatches", () => {
+    seedProject("p_mismatch");
+    insertRawRelease("p_mismatch", "v_mismatch", [{
+      id: "doc-B",
+      sourceFileId: "doc-A",
+      type: "other",
+      filename: "A.pdf",
+      url: "/uploads/releases/p_mismatch/v_mismatch/A.pdf",
+    }]);
+
+    expect(isAssetPinnedByPublishedRelease({ fileId: "doc-A" })).toBe(true);
+    expect(isAssetPinnedByPublishedRelease({ fileId: "doc-B" })).toBe(false);
+    expect(isAssetPinnedByPublishedRelease({ fileId: "doc-C" })).toBe(false);
+  });
+
+  it("modern entry with equal id and sourceFileId remains pinned", () => {
+    seedProject("p_same");
+    insertRawRelease("p_same", "v_same", [{
+      id: "doc-A",
+      sourceFileId: "doc-A",
+      type: "other",
+      filename: "A.pdf",
+      url: "/uploads/releases/p_same/v_same/A.pdf",
+    }]);
+
+    expect(isAssetPinnedByPublishedRelease({ fileId: "doc-A" })).toBe(true);
+  });
+
+  it("two modern live documents stay asset-specific and unrelated B deletes normally", async () => {
+    seedProject("p_two_docs");
+    const docA = addLiveDocument("p_two_docs", "doc-A", "A.pdf");
+    const docB = addLiveDocument("p_two_docs", "doc-B", "B.pdf");
+    publishWithDocuments("p_two_docs", "v_two_docs", [
+      { id: docA.fileId, filename: "A.pdf", url: docA.url },
+    ]);
+
+    expect(isAssetPinnedByPublishedRelease({ fileId: docA.fileId })).toBe(true);
+    expect(isAssetPinnedByPublishedRelease({ fileId: docB.fileId })).toBe(false);
+
+    const app = express();
+    app.use("/api/admin", adminRouter);
+    const response = await httpRequest(app, "DELETE", "/api/admin/documents/doc-B");
+    expect(response.status).toBe(204);
+    expect(db.prepare("SELECT id FROM files WHERE id = 'doc-B'").get()).toBeUndefined();
+    expect(fs.existsSync(docB.abs)).toBe(false);
+    expect(db.prepare("SELECT id FROM files WHERE id = 'doc-A'").get()).toBeTruthy();
+    expect(fs.existsSync(docA.abs)).toBe(true);
+  });
+
+  it("id-only manifest does not invent source identity; supported legacy URL matching remains", () => {
+    seedProject("p_legacy_doc");
+    insertRawRelease("p_legacy_doc", "v_legacy_doc", [{
+      id: "legacy-doc",
+      type: "other",
+      filename: "legacy.pdf",
+      url: "/uploads/releases/p_legacy_doc/v_legacy_doc/legacy.pdf",
+    }]);
+
+    // documentManifest and sourceFileId were introduced together; repository
+    // history proves no production-generated id-only source identity contract.
+    expect(isAssetPinnedByPublishedRelease({ fileId: "legacy-doc" })).toBe(false);
+    expect(isAssetPinnedByPublishedRelease({ fileId: "legacy" })).toBe(false);
+
+    const legacyUrl = "/uploads/projects/p_legacy_doc/legacy-scheme.png";
+    db.prepare(`
+      INSERT INTO spec_versions (id, project_id, version_number, created_by, summary, snapshot, release_comment)
+      VALUES ('v_legacy_url', 'p_legacy_doc', 2, 'test', '', ?, NULL)
+    `).run(JSON.stringify({
+      schema: "release_v3",
+      assetsPinned: true,
+      projectMeta: { id: "p_legacy_doc", name: "Legacy" },
+      items: [],
+      imageManifest: {
+        projectSchemes: [{ id: "legacy-scheme", url: legacyUrl }],
+        rackImages: [],
+      },
+      pinnedFrameDrawings: [],
+    }));
+    expect(isAssetPinnedByPublishedRelease({ url: legacyUrl })).toBe(true);
+  });
+
+  it("property presence distinguishes absent from null, empty, invalid and serialized undefined", () => {
+    seedProject("p_presence");
+    const beforeSerialization = {
+      id: "undefined-doc",
+      sourceFileId: undefined,
+      type: "other",
+      filename: "undefined.pdf",
+      url: "/uploads/releases/p_presence/v_presence/undefined.pdf",
+    };
+    expect(Object.prototype.hasOwnProperty.call(beforeSerialization, "sourceFileId")).toBe(true);
+    const afterSerialization = JSON.parse(JSON.stringify(beforeSerialization));
+    expect(Object.prototype.hasOwnProperty.call(afterSerialization, "sourceFileId")).toBe(false);
+
+    insertRawRelease("p_presence", "v_presence", [
+      {
+        id: "absent-doc",
+        type: "other",
+        filename: "absent.pdf",
+        url: "/uploads/releases/p_presence/v_presence/absent.pdf",
+      },
+      {
+        id: "null-doc",
+        sourceFileId: null,
+        type: "other",
+        filename: "null.pdf",
+        url: "/uploads/releases/p_presence/v_presence/null.pdf",
+      },
+      {
+        id: "empty-doc",
+        sourceFileId: "",
+        type: "other",
+        filename: "empty.pdf",
+        url: "/uploads/releases/p_presence/v_presence/empty.pdf",
+      },
+      {
+        id: "numeric-doc",
+        sourceFileId: 123,
+        type: "other",
+        filename: "numeric.pdf",
+        url: "/uploads/releases/p_presence/v_presence/numeric.pdf",
+      },
+      afterSerialization,
+    ]);
+
+    expect(isAssetPinnedByPublishedRelease({ fileId: "absent-doc" })).toBe(false);
+    expect(isAssetPinnedByPublishedRelease({ fileId: "null-doc" })).toBe(false);
+    expect(isAssetPinnedByPublishedRelease({ fileId: "empty-doc" })).toBe(false);
+    expect(isAssetPinnedByPublishedRelease({ fileId: "numeric-doc" })).toBe(false);
+    // JSON cannot persist undefined: after serialization it is genuinely absent,
+    // and history proves absence is not a supported document source identity.
+    expect(isAssetPinnedByPublishedRelease({ fileId: "undefined-doc" })).toBe(false);
+    expect(isAssetPinnedByPublishedRelease({ fileId: "123" })).toBe(false);
+  });
+
+  it("multiple releases pin only through a valid modern sourceFileId reference", () => {
+    seedProject("p_multi_identity");
+    insertRawRelease("p_multi_identity", "v_unrelated", [{
+      id: "target-doc",
+      sourceFileId: "other-doc",
+      type: "other",
+      filename: "other.pdf",
+      url: "/uploads/releases/p_multi_identity/v_unrelated/other.pdf",
+    }], 1);
+    insertRawRelease("p_multi_identity", "v_valid", [{
+      id: "release-entry",
+      sourceFileId: "target-doc",
+      type: "other",
+      filename: "target.pdf",
+      url: "/uploads/releases/p_multi_identity/v_valid/target.pdf",
+    }], 2);
+
+    expect(findPublishedAssetReferences({ fileId: "target-doc" })).toEqual([
+      { versionId: "v_valid", projectId: "p_multi_identity", versionNumber: 2 },
+    ]);
+  });
+
   it("historical release copy stays readable and immutable after a blocked delete", () => {
     seedProject("p_hist");
     const doc = addLiveDocument("p_hist", "f_hist");
@@ -303,20 +516,35 @@ describe("N-02 — plain document retention identity", () => {
     expect(fs.existsSync(doc.abs)).toBe(true);
   });
 
-  it("an unpinned document is still deletable", () => {
+  it("an unpinned document is still deletable", async () => {
     seedProject("p_free");
     const doc = addLiveDocument("p_free", "f_free");
     expect(isAssetPinnedByPublishedRelease({ url: doc.url, fileId: doc.fileId })).toBe(false);
     expect(() => assertCanDeleteOrOverwriteAsset({ url: doc.url, fileId: doc.fileId })).not.toThrow();
+
+    const app = express();
+    app.use("/api/admin", adminRouter);
+    const response = await httpRequest(app, "DELETE", "/api/admin/documents/f_free");
+    expect(response.status).toBe(204);
+    expect(db.prepare("SELECT id FROM files WHERE id = 'f_free'").get()).toBeUndefined();
+    expect(fs.existsSync(doc.abs)).toBe(false);
   });
 
-  it("frame drawing pinning is unchanged (no regression)", () => {
+  it("frame drawing pinning is unchanged (no regression)", async () => {
     seedProject("p_frame");
     const pdfRel = "frame/p_frame-drw.pdf";
     const abs = path.join(tempUploads, pdfRel);
     fs.mkdirSync(path.dirname(abs), { recursive: true });
     fs.writeFileSync(abs, Buffer.from("%PDF-1.4\nframe\n"));
     const pdfUrl = `/uploads/${pdfRel}`;
+    db.prepare(
+      "INSERT INTO files (id, project_id, type, filename, url) VALUES ('fdrw1', 'p_frame', 'frame_drawing', 'frame.pdf', ?)",
+    ).run(pdfUrl);
+    db.prepare(`
+      INSERT INTO frame_drawings (
+        id, project_id, source_type, title, pdf_url, pdf_filename, file_id, is_client_visible
+      ) VALUES ('drw1', 'p_frame', 'project', 'Frame', ?, 'frame.pdf', 'fdrw1', 1)
+    `).run(pdfUrl);
 
     const project = loadProject("p_frame");
     const snapshot = buildReleaseSnapshotPayload(project, project.items, {
@@ -335,5 +563,13 @@ describe("N-02 — plain document retention identity", () => {
     // when no URL is supplied, so a URL match cannot mask a regression here.
     expect(isAssetPinnedByPublishedRelease({ drawingId: "drw1" })).toBe(true);
     expect(isAssetPinnedByPublishedRelease({ drawingId: "drw-unknown" })).toBe(false);
+
+    const app = express();
+    app.use("/api/frame-drawings", frameDrawingsRouter);
+    const response = await httpRequest(app, "DELETE", "/api/frame-drawings/drw1");
+    expect(response.status).toBe(409);
+    expect(response.body.code).toBe("ASSET_PINNED_BY_RELEASE");
+    expect(db.prepare("SELECT id FROM frame_drawings WHERE id = 'drw1'").get()).toBeTruthy();
+    expect(fs.existsSync(abs)).toBe(true);
   });
 });

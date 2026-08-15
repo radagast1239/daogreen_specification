@@ -228,13 +228,34 @@ function iteratePublishedSnapshots() {
   const rows = db.prepare("SELECT id, project_id, version_number, snapshot FROM spec_versions").all();
   return rows.map((row) => {
     let parsed = null;
+    let rawDocumentManifest = [];
     try {
-      parsed = parseReleaseSnapshot(JSON.parse(row.snapshot || "[]"));
+      const raw = JSON.parse(row.snapshot || "[]");
+      parsed = parseReleaseSnapshot(raw);
+      rawDocumentManifest =
+        raw && !Array.isArray(raw) && Array.isArray(raw.documentManifest)
+          ? raw.documentManifest
+          : [];
     } catch {
       parsed = null;
     }
-    return { ...row, parsed };
+    return { ...row, parsed, rawDocumentManifest };
   });
+}
+
+function documentEntryPinsSourceFile(rawEntry, normalizedEntries, wantFile) {
+  if (!rawEntry || typeof rawEntry !== "object" || Array.isArray(rawEntry)) return false;
+  const rawId = typeof rawEntry.id === "string" ? rawEntry.id.trim() : "";
+  const rawUrl = typeof rawEntry.url === "string" ? rawEntry.url.trim() : "";
+  const isSupportedEntry = normalizedEntries.some(
+    (entry) => entry.id === rawId && entry.url === rawUrl,
+  );
+  if (!isSupportedEntry) return false;
+
+  const hasSourceFileId = Object.prototype.hasOwnProperty.call(rawEntry, "sourceFileId");
+  if (!hasSourceFileId) return false;
+  return typeof rawEntry.sourceFileId === "string"
+    && rawEntry.sourceFileId.trim() === wantFile;
 }
 
 /** Find published snapshot references to a local upload URL, drawing id or source file id. */
@@ -258,8 +279,12 @@ export function findPublishedAssetReferences({ url = "", drawingId = "", fileId 
       );
     const hitDocument =
       wantFile &&
-      (row.parsed.documentManifest || []).some(
-        (d) => String(d.sourceFileId || "") === wantFile || String(d.id || "") === wantFile,
+      (row.rawDocumentManifest || []).some(
+        (entry) => documentEntryPinsSourceFile(
+          entry,
+          row.parsed.documentManifest || [],
+          wantFile,
+        ),
       );
     // Also scan image urls even if collect missed (normalized)
     let hitImage = false;
