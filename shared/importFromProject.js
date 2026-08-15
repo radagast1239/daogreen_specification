@@ -2,7 +2,7 @@
 
 import { resolveClientSection } from "./clientSections.js";
 import { purchaseMergeKey, findPurchaseDuplicateGroups } from "./purchaseMerge.js";
-import { projectItemCompareKey } from "./projectItemKey.js";
+import { projectItemCrossProjectKey } from "./projectItemKey.js";
 import { lineVisibleToClient } from "./itemTypes.js";
 
 export const IMPORT_KIND_LABELS = {
@@ -52,10 +52,25 @@ export function selectItemsForImport(sourceItems, { kind, module, itemIds } = {}
   return (sourceItems || []).filter((it) => matchesImportKind(it, kind, { module, itemIds }));
 }
 
+/**
+ * Идентичность, которую строка получит В ЦЕЛЕВОМ ПРОЕКТЕ.
+ * Импорт переносит раздел в targetModule, а Frame BOM перепривязывает к целевому
+ * проекту — сравнивать сырую строку-источник с уже перепривязанными строками цели нельзя.
+ *
+ * @param {object} it
+ * @param {{ targetModule?: string }} [options]
+ */
+export function importedItemTargetKey(it, { targetModule } = {}) {
+  const dest = String(targetModule || "").trim();
+  const projected = dest ? { ...it, module: dest, section: dest } : it;
+  return projectItemCrossProjectKey(projected);
+}
+
 function indexByMatchKey(items) {
   const map = new Map();
   for (const it of items || []) {
-    const key = projectItemCompareKey(it);
+    // Строки цели уже живут в целевом проекте — проекция не нужна.
+    const key = projectItemCrossProjectKey(it);
     if (!map.has(key)) map.set(key, []);
     map.get(key).push(it);
   }
@@ -80,7 +95,7 @@ export function buildImportPreview({ sourceItems, targetItems, kind, module, ite
   );
 
   for (const it of toImport) {
-    const matchKey = projectItemCompareKey(it);
+    const matchKey = importedItemTargetKey(it, { targetModule: destModule });
     const existing = targetIndex.get(matchKey) || [];
     const row = {
       itemId: it.id,

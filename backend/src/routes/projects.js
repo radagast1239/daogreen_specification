@@ -993,14 +993,28 @@ export function importToProject(targetId, body = {}) {
     : preview.toImport;
 
   const targetModule = body.targetModule || body.module || "";
-  const cloned = toAdd.filter(Boolean).map((it) => {
-    const copy = cloneProjectItem(it, { newId: uid("it"), mode: "new_purchase" });
+  // Frame BOM строки перепривязываются к целевому проекту тем же контрактом,
+  // что и полный клон проекта: id/sourceKey/sourceObjectIds становятся целевыми,
+  // чужой чертёж-источник очищается.
+  const takenIds = new Set((target.items || []).map((it) => String(it.id || "")).filter(Boolean));
+  const cloned = [];
+  for (const it of toAdd.filter(Boolean)) {
+    const copy = cloneProjectItem(it, {
+      newId: uid("it"),
+      mode: "new_purchase",
+      projectId: targetId,
+    });
     if (targetModule) {
       copy.module = targetModule;
       copy.section = targetModule;
     }
-    return copy;
-  });
+    const copyId = String(copy.id || "");
+    // Перепривязанный Frame BOM получает детерминированный PK проект+стеллаж+bomKey.
+    // Такая строка в целевом проекте может существовать только одна.
+    if (copyId && takenIds.has(copyId)) continue;
+    if (copyId) takenIds.add(copyId);
+    cloned.push(copy);
+  }
 
   if (!cloned.length) return { project: target, added: [], preview };
   assertProjectMaterialLinksAvailable({
@@ -1071,12 +1085,20 @@ export function applySectionTemplate(projectId, templateId, { targetModule } = {
 
   const preset = presetRowToObj(row);
   const module = targetModule || preset.moduleName || "Импорт";
-  const cloned = (preset.items || []).map((it, idx) =>
-    cloneProjectItem(
+  // Шаблон может нести Frame BOM происхождение исходного проекта — материализуем
+  // строки с перепривязкой к целевому проекту (тот же контракт, что импорт/клон).
+  const takenIds = new Set((p.items || []).map((it) => String(it.id || "")).filter(Boolean));
+  const cloned = [];
+  (preset.items || []).forEach((it, idx) => {
+    const copy = cloneProjectItem(
       { ...it, module, section: module, sortOrder: (p.items?.length || 0) + idx },
-      { newId: uid("it"), mode: "new_purchase" }
-    )
-  );
+      { newId: uid("it"), mode: "new_purchase", projectId }
+    );
+    const copyId = String(copy.id || "");
+    if (copyId && takenIds.has(copyId)) return;
+    if (copyId) takenIds.add(copyId);
+    cloned.push(copy);
+  });
 
   assertProjectMaterialLinksAvailable({
     projectId,
