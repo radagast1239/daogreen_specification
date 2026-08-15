@@ -243,17 +243,12 @@ function iteratePublishedSnapshots() {
   });
 }
 
-function documentEntryPinsSourceFile(rawEntry, normalizedEntries, wantFile) {
+function documentEntryPinsSourceFile(rawEntry, wantFile) {
   if (!rawEntry || typeof rawEntry !== "object" || Array.isArray(rawEntry)) return false;
-  const rawId = typeof rawEntry.id === "string" ? rawEntry.id.trim() : "";
-  const rawUrl = typeof rawEntry.url === "string" ? rawEntry.url.trim() : "";
-  const isSupportedEntry = normalizedEntries.some(
-    (entry) => entry.id === rawId && entry.url === rawUrl,
-  );
-  if (!isSupportedEntry) return false;
-
-  const hasSourceFileId = Object.prototype.hasOwnProperty.call(rawEntry, "sourceFileId");
-  if (!hasSourceFileId) return false;
+  // Explicit raw sourceFileId is authoritative even when generic manifest
+  // normalization drops the row (no `id`). Do not require a normalized
+  // counterpart and do not fall through to `id`.
+  if (!Object.prototype.hasOwnProperty.call(rawEntry, "sourceFileId")) return false;
   return typeof rawEntry.sourceFileId === "string"
     && rawEntry.sourceFileId.trim() === wantFile;
 }
@@ -280,11 +275,7 @@ export function findPublishedAssetReferences({ url = "", drawingId = "", fileId 
     const hitDocument =
       wantFile &&
       (row.rawDocumentManifest || []).some(
-        (entry) => documentEntryPinsSourceFile(
-          entry,
-          row.parsed.documentManifest || [],
-          wantFile,
-        ),
+        (entry) => documentEntryPinsSourceFile(entry, wantFile),
       );
     // Also scan image urls even if collect missed (normalized)
     let hitImage = false;

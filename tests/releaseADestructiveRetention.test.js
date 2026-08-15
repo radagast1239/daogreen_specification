@@ -358,6 +358,58 @@ describe("N-02 — plain document retention identity", () => {
     expect(isAssetPinnedByPublishedRelease({ fileId: "doc-C" })).toBe(false);
   });
 
+  it("explicit raw sourceFileId pins even when normalized manifest drops a missing id", () => {
+    seedProject("p_noid");
+    const snapshot = insertRawRelease("p_noid", "v_noid", [{
+      sourceFileId: "doc-A",
+      type: "other",
+      filename: "A.pdf",
+      url: "/uploads/releases/p_noid/v_noid/A.pdf",
+    }]);
+    expect(snapshot.schema).toBe("release_v4");
+    const persisted = JSON.parse(
+      db.prepare("SELECT snapshot FROM spec_versions WHERE id='v_noid'").get().snapshot,
+    );
+    expect(persisted.schema).toBe("release_v4");
+    expect(persisted.documentManifest).toEqual([{
+      sourceFileId: "doc-A",
+      type: "other",
+      filename: "A.pdf",
+      url: "/uploads/releases/p_noid/v_noid/A.pdf",
+    }]);
+    expect(Object.prototype.hasOwnProperty.call(persisted.documentManifest[0], "id")).toBe(false);
+
+    expect(isAssetPinnedByPublishedRelease({ fileId: "doc-A" })).toBe(true);
+    expect(isAssetPinnedByPublishedRelease({ fileId: "doc-B" })).toBe(false);
+    expect(isAssetPinnedByPublishedRelease({ fileId: "doc-C" })).toBe(false);
+  });
+
+  it("DELETE API honors sourceFileId-only pin and still deletes an unpinned sibling", async () => {
+    seedProject("p_noid_api");
+    const docA = addLiveDocument("p_noid_api", "doc-A", "A.pdf");
+    const docB = addLiveDocument("p_noid_api", "doc-B", "B.pdf");
+    insertRawRelease("p_noid_api", "v_noid_api", [{
+      sourceFileId: docA.fileId,
+      type: "other",
+      filename: "A.pdf",
+      url: "/uploads/releases/p_noid_api/v_noid_api/A.pdf",
+    }]);
+
+    const app = express();
+    app.use("/api/admin", adminRouter);
+
+    const blocked = await httpRequest(app, "DELETE", "/api/admin/documents/doc-A");
+    expect(blocked.status).toBe(409);
+    expect(blocked.body.code).toBe("ASSET_PINNED_BY_RELEASE");
+    expect(db.prepare("SELECT id FROM files WHERE id = 'doc-A'").get()).toBeTruthy();
+    expect(fs.existsSync(docA.abs)).toBe(true);
+
+    const deleted = await httpRequest(app, "DELETE", "/api/admin/documents/doc-B");
+    expect(deleted.status).toBe(204);
+    expect(db.prepare("SELECT id FROM files WHERE id = 'doc-B'").get()).toBeUndefined();
+    expect(fs.existsSync(docB.abs)).toBe(false);
+  });
+
   it("modern entry with equal id and sourceFileId remains pinned", () => {
     seedProject("p_same");
     insertRawRelease("p_same", "v_same", [{
