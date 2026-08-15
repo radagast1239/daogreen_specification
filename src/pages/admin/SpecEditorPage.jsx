@@ -123,6 +123,14 @@ import {
   STELLAGE_GROUPS,
 } from "../../../shared/stellageComposition.js";
 
+export function formatSectionTemplateApplyMessage(templateName, result = {}) {
+  const added = Array.isArray(result.added) ? result.added.length : 0;
+  const alreadyExists = Array.isArray(result.alreadyExists) ? result.alreadyExists.length : 0;
+  if (!added) return "Позиции из шаблона уже добавлены";
+  if (alreadyExists) return `Добавлено: ${added}. Уже было: ${alreadyExists}.`;
+  return `Шаблон «${templateName || ""}» добавлен`;
+}
+
 const TAB_LABELS = {
   spec: "Спецификация",
   merged: "Общий список",
@@ -152,7 +160,7 @@ export default function SpecEditorPage() {
     [nav, location.pathname, searchParams, workspaceView]
   );
   const { state, actions } = useStore();
-  const { confirm, success, error } = useToast();
+  const { confirm, success, error, info } = useToast();
   const project = state.projects.find((p) => p.id === id);
   const [tab, setTab] = useState("spec");
   const [versionMsg, setVersionMsg] = useState("");
@@ -1189,17 +1197,22 @@ export default function SpecEditorPage() {
                   const tpl = sectionTemplates.find((t) => t.id === applyTplId);
                   const result = await runProjectMarketMutation({
                     mutate: async () => {
-                      await actions.applySectionTemplate(project.id, {
+                      const applied = await actions.applySectionTemplate(project.id, {
                         templateId: applyTplId,
                         targetModule: tpl?.moduleName,
                       });
                       await actions.loadProject(project.id);
+                      return applied;
                     },
                     refreshAuthority: refreshProjectMarketAuthority,
                     showError: error,
                     fallbackMessage: "Не удалось вставить шаблон",
                   });
-                  if (result.ok) success(`Шаблон «${tpl?.name}» добавлен`);
+                  if (result.ok) {
+                    const message = formatSectionTemplateApplyMessage(tpl?.name, result.value);
+                    if (result.value?.noOp) info(message);
+                    else success(message);
+                  }
                 }}
               >
                 Вставить шаблон

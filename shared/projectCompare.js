@@ -83,6 +83,16 @@ function groupByComparisonValue(rows) {
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(row);
   }
+  for (const group of groups.values()) {
+    // Physical id is deliberately NOT part of logical identity or the value
+    // signature. It is used only after both are already exact semantic ties,
+    // so surplus presentation cannot inherit SQLite/input order.
+    group.sort((a, b) => {
+      const aid = String(a?.id || "");
+      const bid = String(b?.id || "");
+      return aid < bid ? -1 : aid > bid ? 1 : 0;
+    });
+  }
   return groups;
 }
 

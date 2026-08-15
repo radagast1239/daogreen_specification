@@ -137,6 +137,55 @@ describe("Release B — Compare Projects logical pairing", () => {
     expect(cmp.changed[0].diffs.map((diff) => diff.field)).toEqual(["qty"]);
   });
 
+  it("5e. 3 vs 2 identical rows chooses the same concrete surplus for every permutation", () => {
+    const permutations = [
+      ["A1", "A2", "A3"],
+      ["A3", "A1", "A2"],
+      ["A2", "A3", "A1"],
+    ];
+    const results = permutations.map((ids) => compareProjectItems(
+      ids.map((id) => row({ id, qty: 2, price: 10 })),
+      [row({ id: "B1", qty: 2, price: 10 }), row({ id: "B2", qty: 2, price: 10 })],
+    ));
+
+    for (const cmp of results) {
+      expect(cmp.counts).toMatchObject({ added: 1, removed: 0, changed: 0 });
+      expect(cmp.added.map((item) => item.id)).toEqual(["A3"]);
+    }
+  });
+
+  it("5f. 2 vs 3 identical rows chooses the same concrete surplus for every permutation", () => {
+    const permutations = [
+      ["B1", "B2", "B3"],
+      ["B3", "B1", "B2"],
+      ["B2", "B3", "B1"],
+    ];
+    const results = permutations.map((ids) => compareProjectItems(
+      [row({ id: "A1", qty: 2, price: 10 }), row({ id: "A2", qty: 2, price: 10 })],
+      ids.map((id) => row({ id, qty: 2, price: 10 })),
+    ));
+
+    for (const cmp of results) {
+      expect(cmp.counts).toMatchObject({ added: 0, removed: 1, changed: 0 });
+      expect(cmp.removed.map((item) => item.id)).toEqual(["B3"]);
+    }
+  });
+
+  it("5g. 3 vs 3 identical rows compare equal for every permutation", () => {
+    const permutations = [
+      ["A1", "A2", "A3"],
+      ["A3", "A1", "A2"],
+      ["A2", "A3", "A1"],
+    ];
+    for (const ids of permutations) {
+      const cmp = compareProjectItems(
+        ids.map((id) => row({ id, qty: 2, price: 10 })),
+        ["B3", "B1", "B2"].map((id) => row({ id, qty: 2, price: 10 })),
+      );
+      expect(cmp.counts).toMatchObject({ added: 0, removed: 0, changed: 0 });
+    }
+  });
+
   it("6. multiplicity 2 vs 1 gives one pair and one added", () => {
     const cmp = compareProjectItems(
       [row({ id: "A1" }), row({ id: "A2" })],

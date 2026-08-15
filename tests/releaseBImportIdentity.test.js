@@ -7,8 +7,13 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import crypto from "node:crypto";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
+import { createRequire } from "node:module";
+
+const require = createRequire(import.meta.url);
+const express = require("../backend/node_modules/express");
 
 const testId = `${Date.now()}-${Math.random().toString(16).slice(2)}`;
 const tempDir = path.join(os.tmpdir(), `daogreen-release-b-import-${testId}`);
@@ -34,6 +39,17 @@ let refreshFrameBomProject;
 let isFrameBomLine;
 let resolveFrameBomItemBomKey;
 let resolveFrameBomItemModuleRackKey;
+let server;
+let baseUrl;
+
+async function request(method, urlPath, body) {
+  const response = await fetch(`${baseUrl}${urlPath}`, {
+    method,
+    headers: { "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  return { status: response.status, body: await response.json().catch(() => ({})) };
+}
 
 function seedMaterial(id, name = id) {
   db.prepare(`
@@ -186,6 +202,12 @@ function projectHash(projectId) {
   return crypto.createHash("sha256").update(JSON.stringify(rows)).digest("hex");
 }
 
+function projectStateHash(projectId) {
+  const project = db.prepare("SELECT * FROM projects WHERE id = ?").get(projectId);
+  const items = db.prepare("SELECT * FROM project_items WHERE project_id = ? ORDER BY id").all(projectId);
+  return crypto.createHash("sha256").update(JSON.stringify({ project, items })).digest("hex");
+}
+
 function qtySum(items) {
   return items.reduce((sum, it) => sum + Number(it.qty || 0), 0);
 }
@@ -218,6 +240,13 @@ beforeAll(async () => {
   resolveFrameBomItemModuleRackKey = frameMod.resolveFrameBomItemModuleRackKey;
   dbMod.initDb();
   activityMod.initActivityLog();
+
+  const app = express();
+  app.use(express.json({ limit: "2mb" }));
+  app.use("/api/projects", projectsMod.default);
+  server = http.createServer(app);
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  baseUrl = `http://127.0.0.1:${server.address().port}`;
 });
 
 beforeEach(() => {
@@ -236,7 +265,8 @@ beforeEach(() => {
   seedDrawing(TARGET_DRAWING_ID, TARGET_ID);
 });
 
-afterAll(() => {
+afterAll(async () => {
+  await new Promise((resolve) => server.close(resolve));
   try {
     db?.close();
   } catch {
@@ -455,6 +485,85 @@ describe("Release B — N-03 cross-project import identity", () => {
     });
     expect(targetItems()).toHaveLength(1);
   });
+
+  it("14. existing Frame with skipExisting=false returns an explicit atomic 409", async () => {
+    addItems(SOURCE_ID, [frameItem({})]);
+    const sourceItemId = loadProject(SOURCE_ID).items[0].id;
+    importSelected([sourceItemId]);
+    db.prepare("UPDATE project_items SET qty = 7, price = 77 WHERE project_id = ? AND id = ?")
+      .run(SOURCE_ID, sourceItemId);
+    const targetBefore = projectStateHash(TARGET_ID);
+    const sourceBefore = projectStateHash(SOURCE_ID);
+
+    const response = await request("POST", `/api/projects/${TARGET_ID}/import-from-project`, {
+      expectedRevision: loadProject(TARGET_ID).revision,
+      sourceProjectId: SOURCE_ID,
+      kind: "selected",
+      itemIds: [sourceItemId],
+      skipExisting: false,
+    });
+
+    expect(response).toMatchObject({
+      status: 409,
+      body: {
+        code: "FRAME_BOM_IMPORT_CONFLICT",
+        collisionCount: 1,
+        operationApplied: false,
+      },
+    });
+    expect(projectStateHash(TARGET_ID)).toBe(targetBefore);
+    expect(projectStateHash(SOURCE_ID)).toBe(sourceBefore);
+    expect(targetItems()).toHaveLength(1);
+    expect(targetItems()[0]).toMatchObject({ qty: 4, price: 10 });
+  });
+
+  it("15. mixed ordinary + colliding Frame skipExisting=false is fully atomic", async () => {
+    addItems(SOURCE_ID, [frameItem({}), catalogItem({ id: "s_new", materialId: "m2" })]);
+    const sourceFrameId = loadProject(SOURCE_ID).items.find(isFrameBomLine).id;
+    importSelected([sourceFrameId]);
+    const before = projectStateHash(TARGET_ID);
+
+    const response = await request("POST", `/api/projects/${TARGET_ID}/import-from-project`, {
+      expectedRevision: loadProject(TARGET_ID).revision,
+      sourceProjectId: SOURCE_ID,
+      kind: "selected",
+      itemIds: ["s_new", sourceFrameId],
+      skipExisting: false,
+    });
+
+    expect(response.status).toBe(409);
+    expect(response.body).toMatchObject({
+      code: "FRAME_BOM_IMPORT_CONFLICT",
+      collisionCount: 1,
+      operationApplied: false,
+    });
+    expect(projectStateHash(TARGET_ID)).toBe(before);
+    expect(targetItems().some((item) => item.materialId === "m2")).toBe(false);
+  });
+
+  it("16. skipExisting=false ordinary duplicate behavior remains append-only", () => {
+    addItems(SOURCE_ID, [catalogItem({ id: "s1" })]);
+    addItems(TARGET_ID, [catalogItem({ id: "t1" })]);
+
+    const result = importSelected(["s1"], { skipExisting: false });
+
+    expect(result.added).toHaveLength(1);
+    expect(targetItems()).toHaveLength(2);
+  });
+
+  it("17. Frame identities with a different rack or bomKey do not conflict", () => {
+    addItems(SOURCE_ID, [
+      frameItem({ id: "source_a", rackKey: RACK_A, bomKey: "bolt_m6x20" }),
+      frameItem({ id: "source_b", rackKey: "mod_seedling:st_b", bomKey: "bolt_m6x20" }),
+      frameItem({ id: "source_c", rackKey: RACK_A, bomKey: "bolt_m8x20" }),
+    ]);
+
+    importSelected(["source_a"]);
+    const result = importSelected(["source_b", "source_c"], { skipExisting: false });
+
+    expect(result.added).toHaveLength(2);
+    expect(targetItems().filter(isFrameBomLine)).toHaveLength(3);
+  });
 });
 
 describe("Release B — N-04 Frame ownership rebind", () => {
@@ -611,5 +720,109 @@ describe("Release B — N-04 Frame ownership rebind", () => {
     }, { saveItemsWithin });
 
     expect(targetItems().some((it) => it.id === "t_manual")).toBe(true);
+  });
+
+  it("9. repeated Frame-only template apply is an explicit mutation-free no-op", async () => {
+    addItems(SOURCE_ID, [frameItem({})]);
+    const tpl = saveSectionAsTemplate(SOURCE_ID, RACK_A, { name: "Каркас A" });
+
+    const first = await request("POST", `/api/projects/${TARGET_ID}/apply-section-template`, {
+      expectedRevision: loadProject(TARGET_ID).revision,
+      templateId: tpl.id,
+      targetModule: RACK_A,
+    });
+    expect(first).toMatchObject({
+      status: 200,
+      body: { revision: 2, noOp: false, added: [{ qty: 4 }], alreadyExists: [] },
+    });
+
+    const frameId = targetItems().find(isFrameBomLine).id;
+    db.prepare(`
+      UPDATE project_items
+      SET qty = 8, price = 88, status = 'bought', actual_price = 81, client_comment = 'keep'
+      WHERE project_id = ? AND id = ?
+    `).run(TARGET_ID, frameId);
+    const before = projectStateHash(TARGET_ID);
+
+    const second = await request("POST", `/api/projects/${TARGET_ID}/apply-section-template`, {
+      expectedRevision: 2,
+      templateId: tpl.id,
+      targetModule: RACK_A,
+    });
+
+    expect(second).toMatchObject({
+      status: 200,
+      body: { revision: 2, noOp: true, added: [], alreadyExists: [{ id: frameId }] },
+    });
+    expect(projectStateHash(TARGET_ID)).toBe(before);
+    expect(targetItems().find((item) => item.id === frameId)).toMatchObject({
+      qty: 8,
+      price: 88,
+      status: "bought",
+      actualPrice: 81,
+      clientComment: "keep",
+    });
+  });
+
+  it("10. mixed template adds only the new non-Frame row and reports the existing Frame", async () => {
+    addItems(SOURCE_ID, [frameItem({}), catalogItem({ id: "s_cat", module: RACK_A, materialId: "m2" })]);
+    const sourceFrameId = loadProject(SOURCE_ID).items.find(isFrameBomLine).id;
+    importSelected([sourceFrameId]);
+    const existingFrame = targetItems().find(isFrameBomLine);
+    const tpl = saveSectionAsTemplate(SOURCE_ID, RACK_A, { name: "Смешанный" });
+
+    const response = await request("POST", `/api/projects/${TARGET_ID}/apply-section-template`, {
+      expectedRevision: loadProject(TARGET_ID).revision,
+      templateId: tpl.id,
+      targetModule: RACK_A,
+    });
+
+    expect(response.status).toBe(200);
+    expect(response.body).toMatchObject({ revision: 2, noOp: false });
+    expect(response.body.added).toHaveLength(1);
+    expect(response.body.added[0]).toMatchObject({ materialId: "m2" });
+    expect(response.body.alreadyExists).toEqual([
+      expect.objectContaining({ id: existingFrame.id }),
+    ]);
+    expect(targetItems().filter(isFrameBomLine)).toHaveLength(1);
+    expect(targetItems()).toHaveLength(2);
+  });
+
+  it("11. normal non-Frame template application remains additive", async () => {
+    addItems(SOURCE_ID, [catalogItem({ id: "s_cat", module: SECTION })]);
+    const tpl = saveSectionAsTemplate(SOURCE_ID, SECTION, { name: "Обычный" });
+
+    const response = await request("POST", `/api/projects/${TARGET_ID}/apply-section-template`, {
+      expectedRevision: 1,
+      templateId: tpl.id,
+      targetModule: SECTION,
+    });
+
+    expect(response).toMatchObject({
+      status: 200,
+      body: { revision: 2, noOp: false, alreadyExists: [] },
+    });
+    expect(response.body.added).toHaveLength(1);
+    expect(targetItems()).toHaveLength(1);
+  });
+
+  it("12. a different Frame rack/bom identity still applies from a template", async () => {
+    addItems(SOURCE_ID, [
+      frameItem({ id: "source_a", rackKey: RACK_A, bomKey: "bolt_m6x20" }),
+      frameItem({ id: "source_b", rackKey: "mod_seedling:st_b", bomKey: "bolt_m8x20" }),
+    ]);
+    importSelected(["source_a"]);
+    const tpl = saveSectionAsTemplate(SOURCE_ID, "mod_seedling:st_b", { name: "Другой каркас" });
+
+    const response = await request("POST", `/api/projects/${TARGET_ID}/apply-section-template`, {
+      expectedRevision: 1,
+      templateId: tpl.id,
+      targetModule: "mod_seedling:st_b",
+    });
+
+    expect(response.status).toBe(200);
+    expect(response.body.added).toHaveLength(1);
+    expect(response.body.alreadyExists).toHaveLength(0);
+    expect(targetItems().filter(isFrameBomLine)).toHaveLength(2);
   });
 });

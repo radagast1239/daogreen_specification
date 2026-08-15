@@ -68,6 +68,11 @@ import {
 import { compareProjectItems } from "../../../shared/projectCompare.js";
 import { buildImportPreview } from "../../../shared/importFromProject.js";
 import {
+  isFrameBomLine,
+  resolveFrameBomItemBomKey,
+  resolveFrameBomItemModuleRackKey,
+} from "../../../shared/frameBomProjectItems.js";
+import {
   buildPublishedReleaseMeta,
   isLegacyReleaseIncomplete,
   isPublishWorkflowStatus,
@@ -981,6 +986,37 @@ export function previewImportToProject(targetId, body = {}) {
   });
 }
 
+export const FRAME_BOM_IMPORT_CONFLICT = "FRAME_BOM_IMPORT_CONFLICT";
+const SECTION_TEMPLATE_NOOP = "SECTION_TEMPLATE_NOOP";
+
+function frameBomCollisionSummary(item) {
+  return {
+    id: String(item?.id || ""),
+    moduleRackKey: resolveFrameBomItemModuleRackKey(item),
+    bomKey: resolveFrameBomItemBomKey(item),
+  };
+}
+
+function frameBomImportConflict(collisions) {
+  const error = new Error("Позиция Frame/BOM с таким стеллажом и ключом уже существует в целевом проекте");
+  error.code = FRAME_BOM_IMPORT_CONFLICT;
+  error.collisions = collisions;
+  return error;
+}
+
+function sendFrameBomImportConflict(res, error) {
+  if (error?.code !== FRAME_BOM_IMPORT_CONFLICT) return false;
+  const collisions = Array.isArray(error.collisions) ? error.collisions : [];
+  res.status(409).json({
+    error: error.message,
+    code: FRAME_BOM_IMPORT_CONFLICT,
+    collisionCount: collisions.length,
+    collisions,
+    operationApplied: false,
+  });
+  return true;
+}
+
 export function importToProject(targetId, body = {}) {
   const target = loadProject(targetId);
   const source = loadProject(body.sourceProjectId);
@@ -998,6 +1034,7 @@ export function importToProject(targetId, body = {}) {
   // чужой чертёж-источник очищается.
   const takenIds = new Set((target.items || []).map((it) => String(it.id || "")).filter(Boolean));
   const cloned = [];
+  const frameCollisions = [];
   for (const it of toAdd.filter(Boolean)) {
     const copy = cloneProjectItem(it, {
       newId: uid("it"),
@@ -1011,10 +1048,19 @@ export function importToProject(targetId, body = {}) {
     const copyId = String(copy.id || "");
     // Перепривязанный Frame BOM получает детерминированный PK проект+стеллаж+bomKey.
     // Такая строка в целевом проекте может существовать только одна.
-    if (copyId && takenIds.has(copyId)) continue;
+    if (copyId && takenIds.has(copyId)) {
+      if (!skipExisting && isFrameBomLine(copy)) {
+        frameCollisions.push(frameBomCollisionSummary(copy));
+      }
+      continue;
+    }
     if (copyId) takenIds.add(copyId);
     cloned.push(copy);
   }
+
+  // Preflight completes before saveItemsAppend: a mixed ordinary+Frame import
+  // therefore cannot partially persist when explicit deduplication was refused.
+  if (frameCollisions.length) throw frameBomImportConflict(frameCollisions);
 
   if (!cloned.length) return { project: target, added: [], preview };
   assertProjectMaterialLinksAvailable({
@@ -1078,7 +1124,7 @@ export function saveSectionAsTemplate(projectId, module, { name, note = "" } = {
   return presetRowToObj(db.prepare("SELECT * FROM spec_presets WHERE id = ?").get(id));
 }
 
-export function applySectionTemplate(projectId, templateId, { targetModule } = {}) {
+export function applySectionTemplate(projectId, templateId, { targetModule, throwOnNoOp = false } = {}) {
   const p = loadProject(projectId);
   const row = db.prepare("SELECT * FROM spec_presets WHERE id = ? AND preset_type = 'project_section'").get(templateId);
   if (!p || !row) return null;
@@ -1089,16 +1135,31 @@ export function applySectionTemplate(projectId, templateId, { targetModule } = {
   // строки с перепривязкой к целевому проекту (тот же контракт, что импорт/клон).
   const takenIds = new Set((p.items || []).map((it) => String(it.id || "")).filter(Boolean));
   const cloned = [];
+  const alreadyExists = [];
   (preset.items || []).forEach((it, idx) => {
     const copy = cloneProjectItem(
       { ...it, module, section: module, sortOrder: (p.items?.length || 0) + idx },
       { newId: uid("it"), mode: "new_purchase", projectId }
     );
     const copyId = String(copy.id || "");
-    if (copyId && takenIds.has(copyId)) return;
+    if (copyId && takenIds.has(copyId)) {
+      alreadyExists.push({ id: copyId, name: copy.name || "", module: copy.module || "" });
+      return;
+    }
     if (copyId) takenIds.add(copyId);
     cloned.push(copy);
   });
+
+  if (!cloned.length) {
+    const result = { project: p, added: [], alreadyExists, noOp: true, preset };
+    if (throwOnNoOp) {
+      const error = new Error("Section template contains no new positions");
+      error.code = SECTION_TEMPLATE_NOOP;
+      error.result = result;
+      throw error;
+    }
+    return result;
+  }
 
   assertProjectMaterialLinksAvailable({
     projectId,
@@ -1112,7 +1173,13 @@ export function applySectionTemplate(projectId, templateId, { targetModule } = {
     operation: "apply_section_template",
     availabilityPrevalidated: true,
   });
-  return { project: loadProject(projectId), added: cloned, preset };
+  return {
+    project: loadProject(projectId),
+    added: cloned,
+    alreadyExists,
+    noOp: false,
+    preset,
+  };
 }
 
 export function listSectionTemplates() {
@@ -1724,7 +1791,7 @@ api.post("/:id/import-from-project", (req, res) => {
     if (!changed?.value) return res.status(404).json({ error: "Not found" });
     res.json({ ...changed.value, revision: changed.revision });
   } catch (e) {
-    if (!revisionErrorResponse(res, e) && !sendMaterialAvailabilityError(res, e)) {
+    if (!revisionErrorResponse(res, e) && !sendFrameBomImportConflict(res, e) && !sendMaterialAvailabilityError(res, e)) {
       res.status(400).json({ error: e.message, code: e.code });
     }
   }
@@ -1744,10 +1811,19 @@ api.post("/:id/sections/:module/save-template", (req, res) => {
 
 api.post("/:id/apply-section-template", (req, res) => {
   try {
-    const changed = mutateWithRevision(req.params.id, req.body?.expectedRevision, () => applySectionTemplate(req.params.id, req.body?.templateId, { targetModule: req.body?.targetModule }));
+    const changed = mutateWithRevision(req.params.id, req.body?.expectedRevision, () => applySectionTemplate(req.params.id, req.body?.templateId, {
+      targetModule: req.body?.targetModule,
+      // Abort the transaction before mutateWithRevision bumps the revision.
+      throwOnNoOp: true,
+    }));
     if (!changed?.value) return res.status(404).json({ error: "Not found" });
     res.json({ ...changed.value, revision: changed.revision });
   } catch (e) {
+    if (e?.code === SECTION_TEMPLATE_NOOP) {
+      const project = loadProject(req.params.id);
+      if (!project) return res.status(404).json({ error: "Not found" });
+      return res.json({ ...e.result, project, revision: project.revision });
+    }
     if (!revisionErrorResponse(res, e) && !sendMaterialAvailabilityError(res, e)) {
       res.status(400).json({ error: e.message, code: e.code });
     }
