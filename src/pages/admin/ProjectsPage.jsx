@@ -257,7 +257,7 @@ export default function ProjectsPage({ variant = "active" } = {}) {
   const isInProgress = variant === "in-progress";
   const { state, actions } = useStore();
   const nav = useNavigate();
-  const { confirm, success } = useToast();
+  const { confirm, success, error } = useToast();
   const projects = state.projects;
   const visibleProjects = useMemo(
     () => projects.filter((p) => (isInProgress ? isDraftProject(p) : isActiveProject(p))),
@@ -368,7 +368,20 @@ export default function ProjectsPage({ variant = "active" } = {}) {
 
   const remove = async (p) => {
     if (!(await confirm({ title: "Удалить проект?", message: p.name, confirmLabel: "Удалить" }))) return;
-    await actions.projectDelete(p.id);
+    try {
+      await actions.projectDelete(p.id);
+    } catch (e) {
+      if (e?.code === "PROJECT_HAS_PUBLISHED_RELEASES") {
+        // Published history cannot be reconstructed — archive is the supported path.
+        error(
+          e.message
+            || "У проекта есть опубликованные версии. Чтобы убрать проект из рабочего списка, используйте архив.",
+        );
+        return;
+      }
+      error(e?.message || "Не удалось удалить проект");
+      return;
+    }
     success("Проект удалён");
   };
 

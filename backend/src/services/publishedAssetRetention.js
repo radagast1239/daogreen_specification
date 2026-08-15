@@ -237,10 +237,15 @@ function iteratePublishedSnapshots() {
   });
 }
 
-/** Find published snapshot references to a local upload URL or drawing id. */
-export function findPublishedAssetReferences({ url = "", drawingId = "" } = {}) {
+/** Find published snapshot references to a local upload URL, drawing id or source file id. */
+export function findPublishedAssetReferences({ url = "", drawingId = "", fileId = "" } = {}) {
   const wantUrl = normalizeUploadUrl(url);
   const wantDrawing = String(drawingId || "").trim();
+  // Publication copies a document into uploads/releases/… and stores only that
+  // rewritten URL, so the live URL never appears in the snapshot and no URL
+  // match can protect it. documentManifest[].sourceFileId is the identity that
+  // survives the rewrite — the document equivalent of pinnedFrameDrawings[].fileId.
+  const wantFile = String(fileId || "").trim();
   const refs = [];
   for (const row of iteratePublishedSnapshots()) {
     if (!row.parsed) continue;
@@ -250,6 +255,11 @@ export function findPublishedAssetReferences({ url = "", drawingId = "" } = {}) 
       wantDrawing &&
       (row.parsed.pinnedFrameDrawings || []).some(
         (p) => String(p.drawingId || "") === wantDrawing || String(p.fileId || "") === wantDrawing,
+      );
+    const hitDocument =
+      wantFile &&
+      (row.parsed.documentManifest || []).some(
+        (d) => String(d.sourceFileId || "") === wantFile || String(d.id || "") === wantFile,
       );
     // Also scan image urls even if collect missed (normalized)
     let hitImage = false;
@@ -268,7 +278,7 @@ export function findPublishedAssetReferences({ url = "", drawingId = "" } = {}) 
         hitImage = true;
       }
     }
-    if (hitUrl || hitDrawing || hitImage) {
+    if (hitUrl || hitDrawing || hitImage || hitDocument) {
       refs.push({
         versionId: row.id,
         projectId: row.project_id,
@@ -279,17 +289,17 @@ export function findPublishedAssetReferences({ url = "", drawingId = "" } = {}) 
   return refs;
 }
 
-export function isAssetPinnedByPublishedRelease({ url = "", drawingId = "" } = {}) {
-  return findPublishedAssetReferences({ url, drawingId }).length > 0;
+export function isAssetPinnedByPublishedRelease({ url = "", drawingId = "", fileId = "" } = {}) {
+  return findPublishedAssetReferences({ url, drawingId, fileId }).length > 0;
 }
 
-export function assertCanDeleteOrOverwriteAsset({ url = "", drawingId = "" } = {}) {
-  const refs = findPublishedAssetReferences({ url, drawingId });
+export function assertCanDeleteOrOverwriteAsset({ url = "", drawingId = "", fileId = "" } = {}) {
+  const refs = findPublishedAssetReferences({ url, drawingId, fileId });
   if (!refs.length) return;
   throw publishAssetError(
     "ASSET_PINNED_BY_RELEASE",
     "Файл закреплён опубликованным релизом и не может быть удалён или перезаписан",
-    { refs, url: normalizeUploadUrl(url), drawingId },
+    { refs, url: normalizeUploadUrl(url), drawingId, fileId },
   );
 }
 

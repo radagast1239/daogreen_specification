@@ -449,7 +449,9 @@ router.delete("/documents/:id", (req, res) => {
   const row = db.prepare("SELECT id, url FROM files WHERE id = ?").get(req.params.id);
   if (!row) return res.status(404).json({ error: "Not found" });
   try {
-    assertCanDeleteOrOverwriteAsset({ url: row.url });
+    // fileId, not just url: publication rewrites the document URL when it pins
+    // the copy under uploads/releases/…, so a URL-only check never matches.
+    assertCanDeleteOrOverwriteAsset({ url: row.url, fileId: row.id });
   } catch (e) {
     if (e.code === "ASSET_PINNED_BY_RELEASE") {
       return res.status(409).json({ error: e.message, code: e.code, details: e.details });

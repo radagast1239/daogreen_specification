@@ -119,7 +119,11 @@ import { diffReleaseSnapshots, buildPublishAutoSummaryText } from "../../../shar
 import { normalizeReleaseComment } from "../../../shared/releaseComment.js";
 import { clientExportHeader } from "../../../shared/publishedClientMeta.js";
 import * as XLSX from "xlsx";
-import { assertCanDeleteOrOverwriteAsset, syncFrameDrawingTitlesFromStellageConfigs } from "../services/publishedAssetRetention.js";
+import {
+  assertCanDeleteOrOverwriteAsset,
+  isAssetPinnedByPublishedRelease,
+  syncFrameDrawingTitlesFromStellageConfigs,
+} from "../services/publishedAssetRetention.js";
 import { hideOrphanFrameDrawingsForProject } from "../services/frameDrawingVisibility.js";
 import { publishedPlannedTotal } from "../../../shared/publishedPurchaseTotals.js";
 import { pinClientDocumentsForRelease } from "../services/releaseDocumentPinning.js";
@@ -827,8 +831,73 @@ export function updateProject(id, patch) {
   return saved;
 }
 
+export const PROJECT_HAS_PUBLISHED_RELEASES = "PROJECT_HAS_PUBLISHED_RELEASES";
+
+function projectDeleteBlocked(projectId, details = {}) {
+  const error = new Error(
+    "У проекта есть опубликованные версии. Чтобы убрать проект из рабочего списка, используйте архив.",
+  );
+  error.code = PROJECT_HAS_PUBLISHED_RELEASES;
+  error.status = 409;
+  error.projectId = projectId;
+  Object.assign(error, details);
+  return error;
+}
+
+/**
+ * Assets of this project that some published release still pins.
+ * Only consulted when the project itself has no spec_versions — a release of
+ * another project must never be silently invalidated by this delete.
+ */
+function projectAssetsPinnedByRelease(projectId) {
+  const hits = [];
+  for (const row of db.prepare("SELECT id, url FROM files WHERE project_id = ?").all(projectId)) {
+    if (isAssetPinnedByPublishedRelease({ url: row.url, fileId: row.id })) {
+      hits.push({ kind: "file", id: row.id });
+    }
+  }
+  for (const row of db
+    .prepare("SELECT id, pdf_url FROM frame_drawings WHERE project_id = ?")
+    .all(projectId)) {
+    if (isAssetPinnedByPublishedRelease({ url: row.pdf_url, drawingId: row.id })) {
+      hits.push({ kind: "frame_drawing", id: row.id });
+    }
+  }
+  return hits;
+}
+
+/**
+ * Hard delete is reserved for projects that never produced published release
+ * authority. `projects` cascades into spec_versions / project_items /
+ * frame_drawings and SET NULLs files.project_id, so deleting a published
+ * project destroys client-facing history that cannot be reconstructed.
+ * Published projects are removed from the working list via archive/restore.
+ *
+ * The history check and the DELETE share one db.transaction() — that opens
+ * BEGIN IMMEDIATE, taking the write lock up front, so a publication running
+ * concurrently either commits before the check observes it (→ blocked) or waits
+ * until this transaction ends (→ it observes the deleted project). It can never
+ * land between the check and the DELETE.
+ *
+ * @returns {{ found: boolean, deleted: boolean }}
+ */
 export function deleteProject(id) {
-  db.prepare("DELETE FROM projects WHERE id = ?").run(id);
+  const run = db.transaction(() => {
+    const project = db.prepare("SELECT id FROM projects WHERE id = ?").get(id);
+    if (!project) return { found: false, deleted: false };
+
+    const versionCount = Number(
+      db.prepare("SELECT COUNT(*) AS c FROM spec_versions WHERE project_id = ?").get(id)?.c || 0,
+    );
+    const pinnedAssets = versionCount > 0 ? [] : projectAssetsPinnedByRelease(id);
+    if (versionCount > 0 || pinnedAssets.length > 0) {
+      throw projectDeleteBlocked(id, { versionCount, pinnedAssets });
+    }
+
+    db.prepare("DELETE FROM projects WHERE id = ?").run(id);
+    return { found: true, deleted: true };
+  });
+  return run();
 }
 
 export function duplicateProject(id, body = {}) {
@@ -1586,8 +1655,23 @@ api.patch("/:id", (req, res) => {
 });
 
 api.delete("/:id", (req, res) => {
-  deleteProject(req.params.id);
-  res.status(204).end();
+  try {
+    // A missing project stays 204: delete remains idempotent for the UI.
+    deleteProject(req.params.id);
+    res.status(204).end();
+  } catch (e) {
+    if (e?.code === PROJECT_HAS_PUBLISHED_RELEASES) {
+      return res.status(409).json({
+        error: e.code,
+        code: e.code,
+        message: e.message,
+        projectId: e.projectId,
+        versionCount: e.versionCount ?? 0,
+        pinnedAssets: e.pinnedAssets ?? [],
+      });
+    }
+    throw e;
+  }
 });
 
 api.post("/:id/duplicate", (req, res) => {
