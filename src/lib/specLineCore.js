@@ -186,6 +186,7 @@ export function hydrateCatalogEditorLine(ln, materials) {
         subcategory: sub,
         farmGroup: sub,
         included,
+        specComment: String(ln.specComment || ""),
       });
     }
     const hydrated = mergeLineSpecOverrides(
@@ -206,6 +207,8 @@ export function hydrateCatalogEditorLine(ln, materials) {
       ...(ln.priceOverridden ? { price: Number(ln.price) || 0, priceOverridden: true } : {}),
       ...(ln.linkOverridden ? { link: ln.link || "", linkOverridden: true } : {}),
       ...(ln.linkAltOverridden ? { linkAlt: ln.linkAlt || "", linkAltOverridden: true } : {}),
+      // Project-owned draft: never copy clientNote / catalog fallback into specComment.
+      specComment: String(ln.specComment || ""),
     };
   }
 
@@ -219,6 +222,7 @@ export function hydrateCatalogEditorLine(ln, materials) {
     subcategory: sub,
     farmGroup: sub,
     included,
+    specComment: String(ln.specComment || ""),
   });
 }
 

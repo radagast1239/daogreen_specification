@@ -477,6 +477,7 @@ export default function SpecPickerTable({
     (showQty ? 10 : 9) +
     (showRoom ? 1 : 0) +
     (showCompositionGroups || showFarmLineGroups ? 1 : 0) +
+    (showProjectPrice ? 1 : 0) +
     1 -
     (showCategory ? 0 : 1) -
     (showSupplier ? 0 : 1) -
@@ -575,6 +576,11 @@ export default function SpecPickerTable({
                 {showRoom && <th style={{ width: 130 }}>Комната</th>}
                 {showQty && <th className="right" style={{ width: 96 }}>{qtyLabel}</th>}
                 <th className="right" style={{ width: showProjectPrice ? 170 : 110 }}>{showProjectPrice ? "Цена проекта" : "Цена, ₽"}</th>
+                {showProjectPrice && (
+                  <th style={{ minWidth: 180, maxWidth: 260 }} title="Если заполнить — заменит комментарий из базы материалов только в этой спецификации.">
+                    Комментарий к позиции
+                  </th>
+                )}
                 <th style={{ minWidth: 120 }}>Ссылка</th>
                 <th style={{ width: 72 }} />
               </tr>

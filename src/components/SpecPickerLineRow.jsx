@@ -5,6 +5,7 @@ import StructuredSpecEditor from "./StructuredSpecEditor.jsx";
 import PhotoUploadField from "./PhotoUploadField.jsx";
 import { linePhotoSrc } from "../lib/photoHelpers.js";
 import { roomLabel } from "../lib/roomHelpers.js";
+import { specCommentPlaceholder } from "../lib/specItemComments.js";
 
 export default function SpecPickerLineRow({
   ln,
@@ -275,6 +276,25 @@ export default function SpecPickerLineRow({
           </div>
         )}
       </td>
+      {showProjectPrice && (
+        <td className="spec-spec-comment-cell" style={{ minWidth: 180, maxWidth: 260 }}>
+          <label
+            className="spec-spec-comment-field"
+            title="Если заполнить — заменит комментарий из базы материалов только в этой спецификации."
+          >
+            <textarea
+              className="spec-cell-input"
+              rows={2}
+              value={ln.specComment || ""}
+              placeholder={specCommentPlaceholder(ln)}
+              aria-label="Комментарий к позиции"
+              onChange={(e) =>
+                emitLines(patchLine(normalizedLines, ln.id, { specComment: e.target.value }))
+              }
+            />
+          </label>
+        </td>
+      )}
       <td>
         <input
           className="spec-cell-input"

@@ -12,6 +12,8 @@ import { CLIENT_LIVE_PURCHASE_OVERLAY_FIELDS } from "../shared/publishedLiveOver
 import { resolveEffectiveSpecComment } from "../shared/specComment.js";
 import { REFRESH_FROM_MATERIAL_FIELDS } from "../shared/itemTypes.js";
 import { buildProjectItemFromMaterial } from "../src/lib/addProjectItemFromMaterial.js";
+import { hydrateCatalogEditorLine } from "../src/lib/specLineCore.js";
+import { buildProjectFromBuilder } from "../src/lib/projectBuilder.js";
 
 const require = createRequire(import.meta.url);
 const express = require("../backend/node_modules/express");
@@ -480,5 +482,115 @@ describe("clientComment purchase overlay regression", () => {
     expect(current.items[0].clientComment).toBe("нужен сертификат");
     expect(current.items[0].clientNote).toBe("CATALOG SNAPSHOT");
     expect(resolveEffectiveSpecComment(loadProject("p1").items[0])).toBe("PROJECT OVERRIDE");
+  });
+});
+
+describe("builder candidate specComment draft → project_items", () => {
+  function frontendMaterial(material) {
+    return {
+      ...material,
+      status: material.status || "active",
+      basePrice: Number(material.basePrice) || 100,
+    };
+  }
+
+  function saveBuiltLine(material, lineOverrides = {}) {
+    const mat = frontendMaterial(material);
+    const hydrated = hydrateCatalogEditorLine({
+      id: "ln_builder",
+      materialId: material.id,
+      included: true,
+      qty: 1,
+      specComment: "",
+      ...lineOverrides,
+    }, [mat]);
+    const built = buildProjectFromBuilder({
+      form: { name: "P", client: "C", manualParams: {} },
+      stellages: [],
+      farmSections: [{ sectionName: "general", items: [hydrated] }],
+      materials: [mat],
+      rooms: [],
+    });
+    expect(built.items).toHaveLength(1);
+    seedProject("p1");
+    saveItems("p1", [{ ...built.items[0], id: "it1" }]);
+    return built.items[0];
+  }
+
+  it("create with pending override writes spec_comment and snapshots client_note", () => {
+    seedSupplier("sup_a", "GROST", "https://grost.example");
+    const material = createMaterial({
+      name: "Bolt",
+      unit: "шт.",
+      defaultQty: 1,
+      module: "general",
+      modules: ["general"],
+      supplierId: "sup_a",
+      clientNote: "CATALOG",
+    });
+    const pending = hydrateCatalogEditorLine({
+      id: "ln_builder",
+      materialId: material.id,
+      included: false,
+      qty: 1,
+      specComment: "PROJECT",
+    }, [frontendMaterial(material)]);
+    expect(pending.specComment).toBe("PROJECT");
+    expect(pending.clientNote).toBe("CATALOG");
+
+    saveBuiltLine(material, { specComment: pending.specComment, included: true, qty: 1 });
+    const row = db.prepare("SELECT client_note, spec_comment FROM project_items WHERE id = ?").get("it1");
+    expect(row.client_note).toBe("CATALOG");
+    expect(row.spec_comment).toBe("PROJECT");
+    expect(db.prepare("SELECT client_note FROM materials WHERE id = ?").get(material.id).client_note).toBe("CATALOG");
+  });
+
+  it("create without override keeps spec_comment empty", () => {
+    seedSupplier("sup_a", "GROST", "https://grost.example");
+    const material = createMaterial({
+      name: "Bolt",
+      unit: "шт.",
+      defaultQty: 1,
+      module: "general",
+      modules: ["general"],
+      supplierId: "sup_a",
+      clientNote: "CATALOG",
+    });
+    saveBuiltLine(material, { specComment: "", included: true, qty: 1 });
+    const row = db.prepare("SELECT client_note, spec_comment FROM project_items WHERE id = ?").get("it1");
+    expect(row.client_note).toBe("CATALOG");
+    expect(row.spec_comment).toBe("");
+    expect(resolveEffectiveSpecComment(loadProject("p1").items[0])).toBe("CATALOG");
+    expect(db.prepare("SELECT client_note FROM materials WHERE id = ?").get(material.id).client_note).toBe("CATALOG");
+  });
+
+  it("qty-only edit does not serialize the catalog fallback into spec_comment", () => {
+    seedSupplier("sup_a", "GROST", "https://grost.example");
+    const material = createMaterial({
+      name: "Bolt",
+      unit: "шт.",
+      defaultQty: 1,
+      module: "general",
+      modules: ["general"],
+      supplierId: "sup_a",
+      clientNote: "Комментарий из материала",
+    });
+    const mat = frontendMaterial(material);
+    let line = hydrateCatalogEditorLine({
+      id: "ln_builder",
+      materialId: material.id,
+      included: true,
+      qty: 1,
+    }, [mat]);
+    expect(line.specComment).toBe("");
+    expect(line.clientNote).toBe("Комментарий из материала");
+    line = hydrateCatalogEditorLine({ ...line, qty: 9 }, [mat]);
+    expect(line.specComment).toBe("");
+    saveBuiltLine(material, { specComment: line.specComment, included: true, qty: line.qty });
+    const row = db.prepare("SELECT spec_comment, client_note FROM project_items WHERE id = ?").get("it1");
+    expect(row.spec_comment).toBe("");
+    expect(row.client_note).toBe("Комментарий из материала");
+    expect(row.spec_comment).not.toBe("Комментарий из материала");
+    expect(db.prepare("SELECT client_note FROM materials WHERE id = ?").get(material.id).client_note).toBe("Комментарий из материала");
   });
 });
