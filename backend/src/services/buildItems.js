@@ -49,6 +49,7 @@ function itemFromMaterial(mat, mod, qty, order) {
     imageUrl: img,
     photoUrl: img,
     clientNote: mat.clientNote || "",
+    specComment: "",
     techNote: mat.techNote || "",
     comment: mat.clientNote || mat.techNote || "",
     qty,

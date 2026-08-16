@@ -154,6 +154,7 @@ export function initDb() {
       photo_url TEXT DEFAULT '',
       client_note TEXT DEFAULT '',
       tech_note TEXT DEFAULT '',
+      spec_comment TEXT DEFAULT '',
       qty REAL NOT NULL DEFAULT 0,
       price REAL NOT NULL DEFAULT 0,
       vat_rate REAL DEFAULT 0,
@@ -217,6 +218,7 @@ function migrateDb() {
       phone TEXT DEFAULT '',
       site TEXT DEFAULT '',
       note TEXT DEFAULT '',
+      public_comment TEXT DEFAULT '',
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
   `);
@@ -316,6 +318,8 @@ function migrateDb() {
   // 0 default: existing rows are "canonical-owned", which is exactly their
   // current meaning, so no backfill UPDATE is needed.
   addCol("project_items", "material_overridden", "INTEGER NOT NULL DEFAULT 0");
+  addCol("project_items", "spec_comment", "TEXT DEFAULT ''");
+  addCol("suppliers", "public_comment", "TEXT DEFAULT ''");
   addCol("projects", "planner_plan", "TEXT NOT NULL DEFAULT '{}'");
   addCol("projects", "planner_sync_at", "TEXT DEFAULT ''");
   // Technical optimistic-lock revision. Adding the column is non-destructive:
@@ -557,6 +561,7 @@ export function rowToItem(row) {
     imageUrl: row.photo_url || "",
     comment: row.client_note || row.tech_note,
     clientNote: row.client_note,
+    specComment: row.spec_comment || "",
     techNote: row.tech_note,
     qty: row.qty,
     price: row.price,

@@ -280,7 +280,7 @@ function revisionErrorResponse(res, error) {
 const INSERT_ITEM = db.prepare(`
   INSERT INTO project_items (
     id, project_id, material_id, material_overridden, module, section, name, name_overridden, unit, category,
-    supplier, link, link_alt, photo_url, client_note, tech_note,
+    supplier, link, link_alt, photo_url, client_note, tech_note, spec_comment,
     qty, price, vat_rate, visible, approved, enabled, needs_approval,
     status, actual_price, client_comment, sort_order, responsible,
     cooling_kw, cooling_btu, exhaust_m3, room_id, internal_note, delivery_days, item_role, pipe_cuts, breaker_specs, flow_specs, split_specs,     client_section, client_subsection,
@@ -290,7 +290,7 @@ const INSERT_ITEM = db.prepare(`
     name_en, description_en, unit_en
   ) VALUES (
     @id, @project_id, @material_id, @material_overridden, @module, @section, @name, @name_overridden, @unit, @category,
-    @supplier, @link, @link_alt, @photo_url, @client_note, @tech_note,
+    @supplier, @link, @link_alt, @photo_url, @client_note, @tech_note, @spec_comment,
     @qty, @price, @vat_rate, @visible, @approved, @enabled, @needs_approval,
     @status, @actual_price, @client_comment, @sort_order, @responsible,
     @cooling_kw, @cooling_btu, @exhaust_m3, @room_id, @internal_note, @delivery_days, @item_role, @pipe_cuts, @breaker_specs, @flow_specs, @split_specs,     @client_section, @client_subsection,
@@ -305,7 +305,7 @@ const UPDATE_ITEM = db.prepare(`
   UPDATE project_items SET
     module=@module, section=@section, name=@name, name_overridden=@name_overridden, unit=@unit, category=@category,
     supplier=@supplier, link=@link, link_alt=@link_alt, photo_url=@photo_url,
-    client_note=@client_note, tech_note=@tech_note,
+    client_note=@client_note, tech_note=@tech_note, spec_comment=@spec_comment,
     qty=@qty, price=@price, vat_rate=@vat_rate,
     visible=@visible, approved=@approved, enabled=@enabled, needs_approval=@needs_approval,
     status=@status, actual_price=@actual_price, client_comment=@client_comment,
@@ -377,6 +377,7 @@ function itemToParams(it, projectId, { materialOverridden = false } = {}) {
     photo_url: normalized.imageUrl || normalized.photoUrl || "",
     client_note: clientNote,
     tech_note: normalized.techNote || "",
+    spec_comment: normalized.specComment || normalized.spec_comment || "",
     qty: Number(normalized.qty) || 0,
     price: Number(normalized.price) || 0,
     vat_rate: Number(normalized.vatRate) || 0,

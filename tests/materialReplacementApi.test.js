@@ -650,10 +650,11 @@ describe("M5.2 client placement stays project-owned", () => {
     expect(patch).not.toHaveProperty("clientSubsection");
 
     // Exactly one owner per field — the ambiguity that caused the bug is gone.
-    for (const key of ["clientSection", "clientSubsection"]) {
+    for (const key of ["clientSection", "clientSubsection", "specComment"]) {
       expect(PROJECT_OWNED_FIELD_KEYS).toContain(key);
       expect(MATERIAL_IDENTITY_FIELD_KEYS).not.toContain(key);
     }
+    expect(patch).not.toHaveProperty("specComment");
   });
 });
 

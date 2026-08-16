@@ -1,5 +1,7 @@
 /** Pure helpers for material EN translations (frontend + backend). No Node crypto. */
 
+import { resolveEffectiveSpecComment } from "./specComment.js";
+
 export const MATERIAL_TRANSLATION_LOCALES = Object.freeze(["en"]);
 export const MATERIAL_TRANSLATION_STATUSES = Object.freeze([
   "translated",
@@ -63,7 +65,11 @@ export function resolveItemDisplayFields(item = {}, { language = "ru" } = {}) {
   if (lang === "ru") {
     return {
       displayName: String(item.name || ""),
-      displayDescription: String(item.clientNote || item.client_note || ""),
+      displayDescription: String(
+        item.displayDescription != null && String(item.displayDescription).length
+          ? item.displayDescription
+          : resolveEffectiveSpecComment(item),
+      ),
       displayUnit: String(item.unit || ""),
       displayCategory: String(item.category || ""),
       translationStatus: "original_ru",
@@ -75,7 +81,7 @@ export function resolveItemDisplayFields(item = {}, { language = "ru" } = {}) {
       displayDescription: String(
         item.displayDescription != null && item.displayDescription !== ""
           ? item.displayDescription
-          : item.clientNote || item.client_note || "",
+          : resolveEffectiveSpecComment(item),
       ),
       displayUnit: String(item.displayUnit || item.unit || ""),
       displayCategory: String(item.displayCategory || item.category || ""),
@@ -87,7 +93,7 @@ export function resolveItemDisplayFields(item = {}, { language = "ru" } = {}) {
   }
   return {
     displayName: String(item.name || ""),
-    displayDescription: String(item.clientNote || item.client_note || ""),
+    displayDescription: resolveEffectiveSpecComment(item),
     displayUnit: String(item.unit || ""),
     displayCategory: String(item.category || ""),
     translationStatus: "fallback_original",
@@ -123,11 +129,13 @@ export function freezeItemDisplayFields(item = {}, {
   sourceHashFn = null,
 } = {}) {
   const lang = String(language || "ru").toLowerCase() === "en" ? "en" : "ru";
+  const effective = resolveEffectiveSpecComment(item);
+  const hasOverride = String(item?.specComment ?? item?.spec_comment ?? "").trim().length > 0;
   if (lang !== "en") {
     return {
       ...item,
       displayName: String(item.name || ""),
-      displayDescription: String(item.clientNote || ""),
+      displayDescription: effective,
       displayUnit: String(item.unit || ""),
       displayCategory: String(item.category || ""),
       translationStatus: "original_ru",
@@ -144,7 +152,7 @@ export function freezeItemDisplayFields(item = {}, {
     return {
       ...item,
       displayName: manualNameEn || String(item.name || ""),
-      displayDescription: manualDescEn || String(item.clientNote || ""),
+      displayDescription: hasOverride ? effective : (manualDescEn || effective),
       displayUnit: manualUnitEn || String(item.unit || ""),
       displayCategory: String(item.category || ""),
       translationStatus: manualNameEn ? "translated" : "fallback_original",
@@ -173,9 +181,11 @@ export function freezeItemDisplayFields(item = {}, {
     ...item,
     displayName: useTranslation && !stale ? nameEn : String(item.name || ""),
     displayDescription:
-      useTranslation && !stale
-        ? descEn || String(item.clientNote || "")
-        : String(item.clientNote || ""),
+      hasOverride
+        ? effective
+        : useTranslation && !stale
+          ? descEn || effective
+          : effective,
     displayUnit: useTranslation && !stale && unitEn ? unitEn : String(item.unit || ""),
     displayCategory:
       useTranslation && !stale && categoryEn ? categoryEn : String(item.category || ""),

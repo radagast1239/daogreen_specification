@@ -16,6 +16,8 @@ describe("client supplier render paths", () => {
     }
     const line = readFileSync("src/components/client/ClientSupplierLine.jsx", "utf8");
     expect(line).toContain("client.supplier.openSite");
+    expect(line).toContain("client.itemCard.supplierCommentLabel");
+    expect(line).toContain("resolveClientSupplierPublicComment");
     expect(line).toContain('target="_blank"');
     expect(line).toContain('rel="noreferrer"');
     expect(line).toContain("resolveClientSupplierSite");

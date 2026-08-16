@@ -3,6 +3,7 @@ import { t } from "../../../shared/clientI18n.js";
 import {
   resolveClientSupplierName,
   resolveClientSupplierSite,
+  resolveClientSupplierPublicComment,
 } from "../../../shared/supplierClientDisplay.js";
 
 export default function ClientSupplierLine({
@@ -13,6 +14,7 @@ export default function ClientSupplierLine({
 }) {
   const name = resolveClientSupplierName(item);
   const site = resolveClientSupplierSite(item);
+  const publicComment = resolveClientSupplierPublicComment(item);
   if (!name) return empty ? <>{empty}</> : null;
   return (
     <>
@@ -26,6 +28,11 @@ export default function ClientSupplierLine({
             {t(language, "client.supplier.openSite")}
           </a>
         </>
+      ) : null}
+      {publicComment ? (
+        <div className="client-supplier-comment" style={{ marginTop: 4 }}>
+          <b>{t(language, "client.itemCard.supplierCommentLabel")}</b> {publicComment}
+        </div>
       ) : null}
     </>
   );

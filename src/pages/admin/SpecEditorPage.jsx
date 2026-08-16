@@ -115,7 +115,8 @@ import {
   setFloorPlanTitle,
   setFloorPlanUrl,
 } from "../../lib/clientSchemes.js";
-import { itemHasAdminComments, itemHasClientNote, itemHasInternalNote } from "../../lib/specItemComments.js";
+import { itemHasAdminComments, itemHasClientNote, itemHasInternalNote, specCommentPlaceholder } from "../../lib/specItemComments.js";
+import { resolveEffectiveSpecComment } from "../../../shared/specComment.js";
 import {
   compositionGroupLabel,
   groupItemsByComposition,
@@ -1999,8 +2000,8 @@ function SpecTab({
         if (!visibleItems.length) return null;
         const modSum = visibleItems.filter(lineContributesToSum).reduce((s, i) => s + lineGross(i), 0);
         const specColSpan = clientPreview
-          ? (hasFarmItems ? 11 : 10)
-          : (hasFarmItems ? 22 : 21);
+          ? (hasFarmItems ? 12 : 11)
+          : (hasFarmItems ? 23 : 22);
         const isStellage = isStellageModuleTitle(module, modules);
         const lineGroups = isStellage ? stellageGroups : FARM_LINE_GROUPS;
         const editItem = readOnly ? () => Promise.resolve() : patchItem;
@@ -2054,8 +2055,8 @@ function SpecTab({
                       {readOnly ? (
                         <div>
                           <strong className="spec-name-text" title={it.name || ""}>{it.name}</strong>
-                          {it.clientNote && (
-                            <div className="spec-name-meta muted">{it.clientNote}</div>
+                          {resolveEffectiveSpecComment(it) && (
+                            <div className="spec-name-meta muted">{resolveEffectiveSpecComment(it)}</div>
                           )}
                         </div>
                       ) : (
@@ -2132,6 +2133,29 @@ function SpecTab({
                             </button>
                           )}
                         </div>
+                      )}
+                    </td>
+                    <td
+                      data-spec-column="specComment"
+                      hidden={!specificationPresetHasColumn(columnPreset, "specComment")}
+                      className="spec-spec-comment-cell"
+                      style={{ minWidth: 180, maxWidth: 260 }}
+                    >
+                      {readOnly ? (
+                        <span style={{ fontSize: 12, whiteSpace: "pre-wrap" }}>
+                          {String(it.specComment || "").trim() || "—"}
+                        </span>
+                      ) : (
+                        <label className="spec-spec-comment-field" title="Если заполнить — заменит комментарий из базы материалов только в этой спецификации.">
+                          <textarea
+                            className="input-inline"
+                            rows={2}
+                            value={it.specComment || ""}
+                            placeholder={specCommentPlaceholder(it)}
+                            aria-label="Комментарий к позиции"
+                            onChange={(e) => editItem(it.id, { specComment: e.target.value })}
+                          />
+                        </label>
                       )}
                     </td>
                     <td data-spec-column="vat" hidden={!specificationPresetHasColumn(columnPreset, "vat")} style={{ width: 56 }}>
@@ -2419,6 +2443,19 @@ function SpecTab({
                       <td colSpan={specColSpan}>
                         <div className="spec-comment-expand">
                           <label className="spec-comment-field">
+                            <span>Комментарий к позиции</span>
+                            <textarea
+                              rows={2}
+                              value={it.specComment || ""}
+                              placeholder={specCommentPlaceholder(it)}
+                              title="Если заполнить — заменит комментарий из базы материалов только в этой спецификации."
+                              onChange={(e) => editItem(it.id, { specComment: e.target.value })}
+                            />
+                            <span className="muted" style={{ fontSize: 11 }}>
+                              Если заполнить — заменит комментарий из базы материалов только в этой спецификации.
+                            </span>
+                          </label>
+                          <label className="spec-comment-field">
                             <span>Комментарий клиенту</span>
                             <textarea
                               rows={2}
@@ -2535,6 +2572,13 @@ function SpecTab({
                   <th data-spec-column="unit" hidden={!specificationPresetHasColumn(columnPreset, "unit")}>Ед</th>
                   <th data-spec-column="qty" hidden={!specificationPresetHasColumn(columnPreset, "qty")} className="right spec-qty-cell">Кол-во</th>
                   <th data-spec-column="price" hidden={!specificationPresetHasColumn(columnPreset, "price")} className="right">Цена</th>
+                  <th
+                    data-spec-column="specComment"
+                    hidden={!specificationPresetHasColumn(columnPreset, "specComment")}
+                    title="Если заполнить — заменит комментарий из базы материалов только в этой спецификации."
+                  >
+                    Комментарий к позиции
+                  </th>
                   <th data-spec-column="vat" hidden={!specificationPresetHasColumn(columnPreset, "vat")}>НДС</th>
                   <th data-spec-column="supplier" hidden={!specificationPresetHasColumn(columnPreset, "supplier")}>Поставщик</th>
                   {hasFarmItems && <th data-spec-column="room" hidden={!specificationPresetHasColumn(columnPreset, "room")} style={{ width: 130 }}>Комната</th>}

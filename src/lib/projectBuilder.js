@@ -182,6 +182,7 @@ export function lineToProjectItem(line, section, sortOrder, opts = {}) {
     imageUrl: img,
     photoUrl: img,
     clientNote: line.clientNote || "",
+    specComment: line.specComment || "",
     techNote: line.techNote || "",
     comment: line.clientNote || line.techNote || "",
     clientSection: line.clientSection || "",

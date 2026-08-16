@@ -4,7 +4,7 @@
  */
 import { isSafeExternalUrl, normalizeSafeExternalUrl } from "./safeExternalUrl.js";
 
-export const CLIENT_SUPPLIER_ALLOWED_FIELDS = ["supplier", "supplierName", "supplierSite"];
+export const CLIENT_SUPPLIER_ALLOWED_FIELDS = ["supplier", "supplierName", "supplierSite", "supplierPublicComment"];
 
 export const CLIENT_SUPPLIER_LEAK_FIELDS = [
   "supplierId",
@@ -17,6 +17,8 @@ export const CLIENT_SUPPLIER_LEAK_FIELDS = [
   "supplierObject",
   "phone",
   "note",
+  "publicComment",
+  "public_comment",
 ];
 
 export function resolveClientSupplierName(item = {}) {
@@ -31,16 +33,24 @@ export function resolveClientSupplierSite(item = {}) {
   return normalizeSafeExternalUrl(item?.supplierSite);
 }
 
+export function resolveClientSupplierPublicComment(item = {}) {
+  return String(item?.supplierPublicComment || "").trim();
+}
+
 export function freezePublishedSupplierFields(item = {}, { material = null, supplier = null } = {}) {
   const linked = !!(supplier && supplier.id);
   const supplierName = linked
     ? String(supplier.name || "").trim()
     : String(material?.supplier || item?.supplier || "").trim();
   const supplierSite = linked ? normalizeSafeExternalUrl(supplier.site) : "";
+  const supplierPublicComment = linked
+    ? String(supplier.publicComment || supplier.public_comment || "").trim()
+    : "";
   return {
     ...item,
     supplierName,
     supplierSite,
+    supplierPublicComment,
   };
 }
 

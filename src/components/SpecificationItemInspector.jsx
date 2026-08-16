@@ -46,6 +46,8 @@ export default function SpecificationItemInspector({ item, project, materials, r
           <label>Основная ссылка<input value={item.link || ""} onChange={(e) => patch({ link: e.target.value })} /></label>
           <label>Дополнительная ссылка<input value={item.linkAlt || ""} onChange={(e) => patch({ linkAlt: e.target.value })} /></label>
           <div className="spec-inspector__grid"><label>Статус<select value={item.status || "not_bought"} onChange={(e) => patch({ status: e.target.value, purchaseStatus: e.target.value })}>{PURCHASE_STATUSES.map((status) => <option key={status.id} value={status.id}>{status.label}</option>)}</select></label><label>Дней<input type="number" min="0" value={item.deliveryDays || ""} onChange={(e) => patch({ deliveryDays: Number(e.target.value) || 0 })} /></label></div>
+          <label>Комментарий к позиции<textarea rows="2" value={item.specComment || ""} placeholder={item.clientNote ? `Комментарий из материала: ${item.clientNote}` : "Комментарий к позиции"} onChange={(e) => patch({ specComment: e.target.value })} /></label>
+          <small>Если заполнить — заменит комментарий из базы материалов только в этой спецификации.</small>
           <label>Комментарий клиенту<textarea rows="2" value={item.clientNote || ""} onChange={(e) => patch({ clientNote: e.target.value })} /></label>
           <label>Внутренний комментарий<textarea rows="2" value={item.internalNote || ""} onChange={(e) => patch({ internalNote: e.target.value })} /></label>
         </section>

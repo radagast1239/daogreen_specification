@@ -9,6 +9,7 @@ import {
 } from "./purchaseStatusRules.js";
 import { purchaseMergeKey as computePurchaseMergeKey } from "./purchaseMerge.js";
 import { computeLineMoney, roundMoney } from "./moneyCalc.js";
+import { resolveEffectiveSpecComment } from "./specComment.js";
 
 export const NFT_CHANNEL_CLIENT_NOTE = "Используется как NFT-канал в схеме стеллажа.";
 export const CLIENT_PRICE_TBD = "цена уточняется";
@@ -34,14 +35,19 @@ export const CLIENT_ITEM_TECH_FIELDS = [
   "sourceFrameDrawingId",
   "supplierId",
   "supplier_id",
+  "specComment",
+  "spec_comment",
 ];
 
 function hasNftChannelNote(text) {
   return /nft-канал/i.test(String(text || ""));
 }
 
-/** Клиентская заметка: pipeCuts, NFT-канал, structuredClientNote. */
+/** Клиентская заметка: spec override, pipeCuts, NFT-канал, structuredClientNote. */
 export function resolveClientItemNote(item) {
+  const rawOverride = item?.specComment ?? item?.spec_comment ?? "";
+  if (String(rawOverride).trim()) return String(rawOverride);
+
   const structured = structuredClientNote(item);
   if (structured) return structured;
 
@@ -207,7 +213,7 @@ export function mergeClientItemNotes(sourceItems = []) {
   const notes = [];
   const seen = new Set();
   for (const it of sourceItems) {
-    const n = String(resolveClientItemNote(it) || "").trim();
+    const n = String(resolveEffectiveSpecComment(it) || "").trim();
     if (!n || seen.has(n)) continue;
     seen.add(n);
     notes.push(n);

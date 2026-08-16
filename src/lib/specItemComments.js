@@ -11,3 +11,8 @@ export function itemHasInternalNote(item) {
 export function itemHasAdminComments(item) {
   return itemHasClientNote(item) || itemHasInternalNote(item);
 }
+
+export function specCommentPlaceholder(item) {
+  const fallback = String(item?.clientNote || "").trim();
+  return fallback ? `Комментарий из материала: ${fallback}` : "Комментарий к позиции";
+}

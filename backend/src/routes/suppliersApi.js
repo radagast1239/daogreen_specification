@@ -18,6 +18,7 @@ function rowToSupplier(row) {
     phone: row.phone || "",
     site: row.site || "",
     note: row.note || "",
+    publicComment: row.public_comment || "",
   };
 }
 
@@ -37,10 +38,10 @@ function normalizeSupplierSite(site) {
 const LIST = db.prepare("SELECT * FROM suppliers ORDER BY name");
 const GET = db.prepare("SELECT * FROM suppliers WHERE id = ?");
 const INSERT = db.prepare(`
-  INSERT INTO suppliers (id, name, phone, site, note) VALUES (@id, @name, @phone, @site, @note)
+  INSERT INTO suppliers (id, name, phone, site, note, public_comment) VALUES (@id, @name, @phone, @site, @note, @public_comment)
 `);
 const UPDATE = db.prepare(`
-  UPDATE suppliers SET name=@name, phone=@phone, site=@site, note=@note WHERE id=@id
+  UPDATE suppliers SET name=@name, phone=@phone, site=@site, note=@note, public_comment=@public_comment WHERE id=@id
 `);
 const DELETE = db.prepare("DELETE FROM suppliers WHERE id = ?");
 
@@ -70,6 +71,7 @@ router.post("/", (req, res) => {
       phone: req.body.phone || "",
       site,
       note: req.body.note || "",
+      public_comment: req.body.publicComment || req.body.public_comment || "",
     });
   } catch (e) {
     if (String(e.message).includes("UNIQUE")) return res.status(400).json({ error: "Поставщик уже есть" });
@@ -98,7 +100,14 @@ router.patch("/:id", (req, res) => {
         name: nextName,
         phone: merged.phone || "",
         site,
-        note: merged.note || "",
+        note: Object.prototype.hasOwnProperty.call(req.body || {}, "note")
+          ? String(req.body.note || "")
+          : cur.note || "",
+        public_comment: Object.prototype.hasOwnProperty.call(req.body || {}, "publicComment")
+          ? String(req.body.publicComment || "")
+          : Object.prototype.hasOwnProperty.call(req.body || {}, "public_comment")
+            ? String(req.body.public_comment || "")
+            : cur.publicComment || "",
       });
       if (nextName !== cur.name) {
         syncLinkedMaterialSupplierText(db, cur.id, nextName);

@@ -303,6 +303,7 @@ const CHANGE_KEYS = [
   "unit",
   "vatRate",
   "clientNote",
+  "specComment",
   "clientSection",
   "clientSubsection",
   "category",

@@ -196,6 +196,8 @@ export const PROJECT_OWNED_FIELD_KEYS = [
   "internal_note",
   "techNote",
   "clientNote",
+  "specComment",
+  "spec_comment",
   "comment",
   "pipeCuts",
   "breakerSpecs",
@@ -285,7 +287,7 @@ export function projectItemHasAdminActivity(item) {
   if (item.actualPrice != null && item.actualPrice !== "") return true;
   if (item.nameOverridden || item.name_overridden) return true;
   if (item.priceOverridden || item.linkOverridden || item.linkAltOverridden) return true;
-  const notes = [item.clientComment, item.internalNote, item.internal_note, item.techNote, item.clientNote, item.comment];
+  const notes = [item.clientComment, item.internalNote, item.internal_note, item.techNote, item.clientNote, item.specComment, item.spec_comment, item.comment];
   if (notes.some((n) => String(n || "").trim())) return true;
   if (item.replacementPrice != null || String(item.replacementComment || "").trim() || String(item.replacementLink || "").trim()) {
     return true;

@@ -6,7 +6,7 @@ import { useToast } from "../../components/Toast.jsx";
 import { Modal } from "../../components/ui.jsx";
 import { normalizeSafeExternalUrl } from "../../../shared/safeExternalUrl.js";
 
-const blank = { name: "", phone: "", site: "", note: "" };
+const blank = { name: "", phone: "", site: "", note: "", publicComment: "" };
 
 export default function SuppliersPage() {
   const { confirm, error, success } = useToast();
@@ -128,6 +128,12 @@ export default function SuppliersPage() {
           <div className="field">
             <label>Заметка</label>
             <textarea rows={2} value={editing.note || ""} onChange={(e) => setEditing({ ...editing, note: e.target.value })} />
+            <p className="muted" style={{ fontSize: 12, marginTop: 4 }}>Только для админки. Клиенту не показывается.</p>
+          </div>
+          <div className="field">
+            <label>Комментарий для клиента</label>
+            <textarea rows={2} value={editing.publicComment || ""} onChange={(e) => setEditing({ ...editing, publicComment: e.target.value })} />
+            <p className="muted" style={{ fontSize: 12, marginTop: 4 }}>Будет показан клиенту в новой публикации</p>
           </div>
         </Modal>
       )}

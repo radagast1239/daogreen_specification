@@ -22,5 +22,6 @@ describe("specItemComments", () => {
 
   it("does not treat clientComment as admin comment fields", () => {
     expect(itemHasAdminComments({ clientComment: "from client" })).toBe(false);
+    expect(itemHasAdminComments({ specComment: "project override" })).toBe(false);
   });
 });

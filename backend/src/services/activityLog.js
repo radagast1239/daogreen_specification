@@ -20,6 +20,7 @@ const FIELD_META = {
   status: { label: "Статус", clientVisible: true, format: (v) => STATUS_LABELS[v] || v },
   actualPrice: { label: "Факт. цена", clientVisible: true, format: (v) => `${v} ₽` },
   clientComment: { label: "Комментарий клиента", clientVisible: true },
+  specComment: { label: "Комментарий к позиции", clientVisible: true },
   price: { label: "Цена", clientVisible: true, format: (v) => `${v} ₽` },
   qty: { label: "Количество", clientVisible: true },
   clientNote: { label: "Сообщение Daogreen", clientVisible: true },

@@ -20,6 +20,7 @@ const mat = {
   photoUrl: "/uploads/pump.jpg",
   clientSection: "pumps",
   clientSubsection: "Насосы подачи",
+  clientNote: "Каталожное пояснение",
   clientVisibleDefault: true,
   status: "active",
   itemType: "material",
@@ -55,6 +56,8 @@ describe("addProjectItemFromMaterial", () => {
     expect(item.itemType).not.toBe("internal_note");
     expect(item.visibleToClient).toBe(true);
     expect(lineVisibleToClient(item, mat)).toBe(true);
+    expect(item.clientNote).toBe("Каталожное пояснение");
+    expect(item.specComment || "").toBe("");
   });
 
   it("does not force hidden when material has no visibility default", () => {

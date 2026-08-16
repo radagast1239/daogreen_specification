@@ -20,6 +20,7 @@ import { buildClientImageManifest } from "../../../shared/clientImageManifest.js
 import { buildFarmPowerSnapshot } from "../../../shared/farmPower.js";
 import { stripClientTechnicalFields } from "../../../shared/clientPurchaseRows.js";
 import { freezePublishedSupplierFields, stripClientSupplierLeaks } from "../../../shared/supplierClientDisplay.js";
+import { resolveEffectiveSpecComment } from "../../../shared/specComment.js";
 import { normalizePurchaseStatus, getPurchaseStatusLabel } from "../../../shared/purchaseStatusRules.js";
 import { applyPublishedProjectMeta } from "../../../shared/publishedClientMeta.js";
 import { leanStellageCounts } from "../../../shared/profilePipeCuts.js";
@@ -197,7 +198,7 @@ export function prepareSnapshotItemForClient(item) {
   const clientNote =
     base.displayDescription != null && String(base.displayDescription).length
       ? base.displayDescription
-      : base.clientNote;
+      : resolveEffectiveSpecComment(item);
   return {
     ...base,
     name,
@@ -649,7 +650,7 @@ export function prepareReleaseSnapshotPayload(project, extras = {}) {
     const material = matRow ? rowToMaterial(matRow) : null;
     const supplierId = material?.supplierId || null;
     const supplier = supplierId
-      ? db.prepare("SELECT id, name, site FROM suppliers WHERE id = ?").get(supplierId)
+      ? db.prepare("SELECT id, name, site, public_comment FROM suppliers WHERE id = ?").get(supplierId)
       : null;
     const frozenDisplay = freezeItemDisplayFields(item, {
       language,

@@ -89,6 +89,7 @@ export function buildProjectItemFromMaterial(
     built.status = "not_bought";
     built.actualPrice = null;
     built.clientComment = "";
+    built.specComment = "";
     built.replacementPrice = null;
     built.replacementComment = "";
     built.replacementProposedAt = null;
