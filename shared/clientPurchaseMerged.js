@@ -130,8 +130,12 @@ export function buildClientPurchaseMergedRows(items, options = {}) {
         clientSection: it.clientSection,
         clientSubsection: it.clientSubsection,
         supplier: it.supplier,
+        // First-source frozen supplier metadata. If later source items in the
+        // same merge key carry a different supplierPublicComment, that does not
+        // split the row; the first frozen value remains authoritative.
         supplierName: it.supplierName,
         supplierSite: it.supplierSite,
+        supplierPublicComment: it.supplierPublicComment,
         link: it.link,
         imageUrl: it.imageUrl || it.photoUrl,
         clientNote: it.clientNote,

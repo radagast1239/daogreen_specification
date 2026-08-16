@@ -82,6 +82,77 @@ describe("merged effective comments", () => {
     expect(rows[0].clientNote).toBe("A; B");
     expect(rows[0].sourceItems).toHaveLength(2);
   });
+
+  it("copies first-source frozen supplierPublicComment onto the merged row", () => {
+    const rows = buildClientPurchaseMergedRows([
+      {
+        id: "a", materialId: "m1", name: "Bolt", unit: "шт.", qty: 2, price: 10, vatRate: 0,
+        supplier: "GROST", link: "https://ex/a", clientNote: "A", specComment: "",
+        visibleToClient: true, includedInProject: true, itemType: "material", status: "not_bought",
+        supplierName: "GROST", supplierSite: "https://grost.example", supplierPublicComment: "PUBLIC TEXT",
+        note: "INTERNAL SECRET", phone: "999-SECRET-PHONE", supplierId: "sup_leak",
+      },
+      {
+        id: "b", materialId: "m1", name: "Bolt", unit: "шт.", qty: 3, price: 10, vatRate: 0,
+        supplier: "GROST", link: "https://ex/a", clientNote: "B", specComment: "",
+        visibleToClient: true, includedInProject: true, itemType: "material", status: "not_bought",
+        supplierName: "GROST", supplierSite: "https://grost.example", supplierPublicComment: "PUBLIC TEXT",
+        note: "INTERNAL SECRET", phone: "999-SECRET-PHONE", supplierId: "sup_leak",
+      },
+    ]);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].qty).toBe(5);
+    expect(rows[0].sum).toBe(50);
+    expect(rows[0].sourceItems).toHaveLength(2);
+    expect(rows[0].supplierName).toBe("GROST");
+    expect(rows[0].supplierSite).toBe("https://grost.example");
+    expect(rows[0].supplierPublicComment).toBe("PUBLIC TEXT");
+    expect(rows[0].clientNote).toBe("A; B");
+    expect(rows[0].clientNote).not.toContain("PUBLIC TEXT");
+    expect(rows[0]).not.toHaveProperty("note");
+    expect(rows[0]).not.toHaveProperty("phone");
+    expect(rows[0]).not.toHaveProperty("supplierId");
+    expect(rows[0]).not.toHaveProperty("supplierNote");
+  });
+
+  it("keeps an empty frozen supplierPublicComment empty on the merged row", () => {
+    const rows = buildClientPurchaseMergedRows([
+      {
+        id: "a", materialId: "m1", name: "Bolt", unit: "шт.", qty: 1, price: 10, vatRate: 0,
+        supplier: "GROST", link: "https://ex/a", clientNote: "A", specComment: "",
+        visibleToClient: true, includedInProject: true, itemType: "material", status: "not_bought",
+        supplierName: "GROST", supplierSite: "https://grost.example", supplierPublicComment: "",
+      },
+      {
+        id: "b", materialId: "m1", name: "Bolt", unit: "шт.", qty: 1, price: 10, vatRate: 0,
+        supplier: "GROST", link: "https://ex/a", clientNote: "B", specComment: "",
+        visibleToClient: true, includedInProject: true, itemType: "material", status: "not_bought",
+        supplierName: "GROST", supplierSite: "https://grost.example", supplierPublicComment: "",
+      },
+    ]);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].supplierPublicComment).toBe("");
+  });
+
+  it("does not split when only supplierPublicComment differs; first source wins", () => {
+    const rows = buildClientPurchaseMergedRows([
+      {
+        id: "a", materialId: "m1", name: "Bolt", unit: "шт.", qty: 2, price: 10, vatRate: 0,
+        supplier: "GROST", link: "https://ex/a", clientNote: "A", specComment: "",
+        visibleToClient: true, includedInProject: true, itemType: "material", status: "not_bought",
+        supplierName: "GROST", supplierSite: "https://grost.example", supplierPublicComment: "FIRST",
+      },
+      {
+        id: "b", materialId: "m1", name: "Bolt", unit: "шт.", qty: 3, price: 10, vatRate: 0,
+        supplier: "GROST", link: "https://ex/a", clientNote: "B", specComment: "",
+        visibleToClient: true, includedInProject: true, itemType: "material", status: "not_bought",
+        supplierName: "GROST", supplierSite: "https://grost.example", supplierPublicComment: "SECOND",
+      },
+    ]);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].qty).toBe(5);
+    expect(rows[0].supplierPublicComment).toBe("FIRST");
+  });
 });
 
 describe("ownership and catalog isolation", () => {
