@@ -33,6 +33,16 @@ function cellStr(v) {
   return String(v).trim();
 }
 
+/** Literal supplier cell text for identity. Do not trim/casefold. */
+function cellRawStr(v) {
+  if (v == null) return "";
+  if (typeof v === "object" && !Array.isArray(v)) {
+    if (v.v != null) return String(v.v);
+    if (v.h != null) return String(v.h);
+  }
+  return String(v);
+}
+
 /** Сколько проблемных строк перечислять поимённо в ответе. */
 const REPORT_DETAIL_LIMIT = 50;
 /** Обрезка значения ячейки для отчёта — ответ не должен раздуваться. */
@@ -143,7 +153,7 @@ export function parseExcelBuffer(buffer, moduleName = "Импорт") {
         category: ci.category >= 0 ? cellStr(row[ci.category]) || "Прочее" : "Прочее",
         subcategory: "",
         itemType: "material",
-        supplier: ci.supplier >= 0 ? cellStr(row[ci.supplier]) : "",
+        supplier: ci.supplier >= 0 ? cellRawStr(row[ci.supplier]) : "",
         link: ci.link >= 0 ? cellStr(row[ci.link]) : "",
         linkAlt: "",
         photoUrl: "",
