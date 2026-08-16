@@ -23,6 +23,11 @@ import {
   isBuilderTitleOnlySave,
   reconcileBuilderProjectPatch,
 } from "../../../shared/reconcileBuilderProjectSave.js";
+import {
+  mustAssertFarmHydration,
+  assertBuilderFarmHydrationPayload,
+  resolveVisibleFarmSections,
+} from "../../../shared/farmBuilderHydration.js";
 import { validateProjectForPublish, validateProjectForPublishFromItems } from "../services/publishRules.js";
 import { getAnalytics } from "../services/analytics.js";
 import {
@@ -286,8 +291,8 @@ const INSERT_ITEM = db.prepare(`
     cooling_kw, cooling_btu, exhaust_m3, room_id, internal_note, delivery_days, item_role, pipe_cuts, breaker_specs, flow_specs, split_specs,     client_section, client_subsection,
     included_in_project, visible_to_client, item_type, subcategory, purchase_key,
     purchase_priority, replacement_link, replacement_photo_url, replacement_price,
-    replacement_comment, replacement_proposed_at, source, source_type, source_key, source_object_ids,
-    name_en, description_en, unit_en
+    replacement_comment, replacement_proposed_at,     source, source_type, source_key, source_object_ids,
+    name_en, description_en, unit_en, farm_section_id
   ) VALUES (
     @id, @project_id, @material_id, @material_overridden, @module, @section, @name, @name_overridden, @unit, @category,
     @supplier, @link, @link_alt, @photo_url, @client_note, @tech_note, @spec_comment,
@@ -297,7 +302,7 @@ const INSERT_ITEM = db.prepare(`
     @included_in_project, @visible_to_client, @item_type, @subcategory, @purchase_key,
     @purchase_priority, @replacement_link, @replacement_photo_url, @replacement_price,
     @replacement_comment, @replacement_proposed_at, @source, @source_type, @source_key, @source_object_ids,
-    @name_en, @description_en, @unit_en
+    @name_en, @description_en, @unit_en, @farm_section_id
   )
 `);
 
@@ -319,7 +324,8 @@ const UPDATE_ITEM = db.prepare(`
     replacement_photo_url=@replacement_photo_url, replacement_price=@replacement_price,
     replacement_comment=@replacement_comment, replacement_proposed_at=@replacement_proposed_at,
     source=@source, source_type=@source_type, source_key=@source_key, source_object_ids=@source_object_ids,
-    name_en=@name_en, description_en=@description_en, unit_en=@unit_en
+    name_en=@name_en, description_en=@description_en, unit_en=@unit_en,
+    farm_section_id=@farm_section_id
   WHERE id=@id AND project_id=@project_id
 `);
 
@@ -424,6 +430,7 @@ function itemToParams(it, projectId, { materialOverridden = false } = {}) {
     name_en: String(normalized.nameEn || normalized.name_en || "").trim(),
     description_en: String(normalized.descriptionEn || normalized.description_en || "").trim(),
     unit_en: String(normalized.unitEn || normalized.unit_en || "").trim(),
+    farm_section_id: String(normalized.farmSectionId || normalized.farm_section_id || "").trim(),
   };
 }
 
@@ -671,6 +678,11 @@ export function createProject(body, {
  * Теперь все стадии выполняются внутри одной транзакции: либо всё COMMIT,
  * либо всё ROLLBACK и БД остаётся ровно в состоянии до запроса.
  */
+function loadAppSettingsMap() {
+  const rows = db.prepare("SELECT key, value FROM settings").all();
+  return Object.fromEntries(rows.map((r) => [r.key, r.value]));
+}
+
 export function updateProject(id, patch) {
   const expectedRevision = requireExpectedRevision(id, patch?.expectedRevision);
   const marketScopePatch = projectMarketScopeWrite(patch, { missing: undefined });
@@ -686,12 +698,26 @@ export function updateProject(id, patch) {
     assertRevision(id, expectedRevision);
 
     let workingPatch = patch;
+    let resolvedSections = [];
+    if (isBuilderProjectSave(patch) && !isBuilderTitleOnlySave(patch)) {
+      const settings = loadAppSettingsMap();
+      const farmType = patch.type || cur.type;
+      resolvedSections = resolveVisibleFarmSections(settings, farmType);
+      if (mustAssertFarmHydration(patch, { existingItems: cur.items || [], resolvedSections })) {
+        assertBuilderFarmHydrationPayload(patch, { resolvedSections });
+      }
+    }
     if (isBuilderProjectSave(patch)) {
       // Live DB is the source of truth for SpecEditor-owned fields. Incoming
       // builder payloads may be stale (opened before admin edits) or regenerated
       // with catalog defaults that would wipe purchase / visibility / notes.
+      const hyd = patch.builderFarmHydration;
       workingPatch = reconcileBuilderProjectPatch(cur, patch, {
         materials: listMaterials(),
+        ...(hyd?.ready === true ? {
+          farmSectionIds: hyd.sectionIds,
+          farmSectionNames: resolvedSections.map((s) => s.name),
+        } : {}),
       });
       workingPatch.expectedRevision = expectedRevision;
     }
@@ -704,6 +730,7 @@ export function updateProject(id, patch) {
       builderSave: _builderSave,
       saveSource: _saveSource,
       builderSaveMode: _builderSaveMode,
+      builderFarmHydration: _builderFarmHydration,
       _builderReconcileMeta: builderReconcileMeta,
       ...safePatch
     } = workingPatch;

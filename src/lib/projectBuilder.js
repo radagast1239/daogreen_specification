@@ -187,6 +187,7 @@ export function lineToProjectItem(line, section, sortOrder, opts = {}) {
     comment: line.clientNote || line.techNote || "",
     clientSection: line.clientSection || "",
     clientSubsection: line.clientSubsection || "",
+    farmSectionId: line.farmSectionId || opts.farmSectionId || "",
     purchaseKey: line.purchaseKey || "",
     subcategory: line.subcategory || line.farmGroup || "",
     itemType,
@@ -312,8 +313,13 @@ export function buildProjectFromBuilder({
       for (const line of activeLines(syncFastenersFromCrabs(sec.items, materials))) {
         if (resolveBuilderLineQty(line) <= 0) continue;
         pushLine(
-          { ...line, responsible: line.responsible || defaultResp || undefined },
-          sectionName
+          {
+            ...line,
+            responsible: line.responsible || defaultResp || undefined,
+            farmSectionId: line.farmSectionId || sec.sectionId || sec.id || "",
+          },
+          sectionName,
+          { farmSectionId: line.farmSectionId || sec.sectionId || sec.id || "" },
         );
       }
     }

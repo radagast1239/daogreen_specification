@@ -1,7 +1,7 @@
 import { uid } from "./ids.js";
 import { DEFAULT_MANUAL_PARAMS } from "./itemHelpers.js";
 import { projectStellageLinesFromCatalog } from "./stellageCatalogConfig.js";
-import { projectLinesFromCatalog } from "./farmSectionsConfig.js";
+import { projectLinesFromCatalog, emptyFarmSectionsState, filterSectionsForFarmType, resolveFarmSections } from "./farmSectionsConfig.js";
 import { AC_ITEM_SECTION } from "../../shared/roomAcSpec.js";
 import { defaultRooms } from "./roomHelpers.js";
 import { resolveBuilderLineQty } from "../../shared/flowSpecs.js";
@@ -29,6 +29,14 @@ import {
 } from "../../shared/frameBomRackBasis.js";
 import { buildModuleRackKey } from "../../shared/moduleRackIds.js";
 import { builderWizardFromManualParams } from "../../shared/projectLifecycle.js";
+import {
+  farmItemBelongsToSection,
+  isFarmSectionMapComplete,
+  mergeMissingFarmSectionLines,
+  missingFarmSectionIds,
+  farmBuilderSourcesReady,
+  enrichFarmSectionLinesCatalogDisplay,
+} from "../../shared/farmBuilderHydration.js";
 
 export const FRAME_BOM_SOURCE_LABEL = FRAME_BOM_ADMIN_SOURCE_LABEL;
 
@@ -262,6 +270,8 @@ export function projectItemToBuilderLine(item, { stCount = 1, materials = null }
     source: item.source || item.sourceType || "",
     sourceType: item.sourceType || item.source || "",
     sourceKey: item.sourceKey || item.source_key || "",
+    specComment: item.specComment || item.spec_comment || "",
+    farmSectionId: item.farmSectionId || item.farm_section_id || "",
   };
 }
 
@@ -456,6 +466,8 @@ function applySavedItemsToCatalogLines(catalogLines, savedItems, { stCount = 1, 
       ...ln,
       ...asLine,
       included: asLine.included,
+      farmSectionId: asLine.farmSectionId || ln.farmSectionId || "",
+      specComment: asLine.specComment || "",
     };
   });
   for (const it of all) {
@@ -527,13 +539,14 @@ export function farmSectionLinesFromProject(project, sections = [], farmCatalogs
   for (const sec of sections) {
     const catalogLines = projectLinesFromCatalog(farmCatalogs, sec.id, materials, sec);
     const savedItems = items.filter((it) => {
-      const sectionName = it.section || it.module || "";
-      if (sectionName !== sec.name) return false;
       if (isStellageProjectItem(it, configs)) return false;
-      if (sectionName === AC_ITEM_SECTION || it.roomId) return false;
-      return true;
+      if ((it.section || it.module) === AC_ITEM_SECTION || it.roomId) return false;
+      return farmItemBelongsToSection(it, sec, sections);
     });
-    result[sec.id] = applySavedItemsToCatalogLines(catalogLines, savedItems, { materials });
+    result[sec.id] = applySavedItemsToCatalogLines(catalogLines, savedItems, { materials }).map((ln) => ({
+      ...ln,
+      farmSectionId: ln.farmSectionId || sec.id,
+    }));
   }
   return result;
 }
@@ -571,8 +584,7 @@ export function hydrateBuilderFromProject(project, {
   // Explicit empty rooms[] must stay empty (guided create). Only missing rooms → defaults.
   const rooms = Array.isArray(project?.rooms) ? project.rooms : defaultRooms();
   const farmSectionLines = farmSectionLinesFromProject(project, sections, farmCatalogs, materials);
-  const farmLoaded = sections.length > 0
-    && Object.values(farmSectionLines).some((lines) => (lines || []).some((ln) => ln.included));
+  const farmLoaded = isFarmSectionMapComplete(farmSectionLines, sections);
   const lastStep = builderWizardFromManualParams(project?.manualParams).lastStep || 'basics';
   return {
     form,
@@ -581,6 +593,64 @@ export function hydrateBuilderFromProject(project, {
     farmSectionLines,
     farmLoaded,
     lastStep,
+  };
+}
+
+/**
+ * Deterministic farm-map reconcile used by the page and async-order tests.
+ * Never treats a missing sec.id as []. Never rebuilds already-hydrated keys
+ * when only materials/catalogs refresh.
+ */
+export function reconcileFarmBuilderHydration(state = {}) {
+  const settingsResolved = state.settings != null;
+  const materialsResolved = state.materialsLoaded === true;
+  const projectId = String(state.projectId || state.project?.id || "").trim();
+  const projectResolved = !projectId || (!!state.project && state.projectLoading !== true);
+  if (!farmBuilderSourcesReady({ settingsResolved, materialsResolved, projectResolved })) {
+    return {
+      ...state,
+      farmReady: false,
+      sections: settingsResolved
+        ? filterSectionsForFarmType(resolveFarmSections(state.settings || {}), state.farmType)
+        : [],
+    };
+  }
+  const sections = filterSectionsForFarmType(
+    resolveFarmSections(state.settings || {}),
+    state.farmType,
+  );
+  const catalogs = state.catalogs || {};
+  const materials = state.materials || [];
+  const project = state.project || null;
+  let lines = state.farmSectionLines && typeof state.farmSectionLines === "object"
+    ? state.farmSectionLines
+    : {};
+  let hydratedProjectId = state.hydratedProjectId || null;
+  const hydrateSection = (sec) => {
+    if (project) {
+      return farmSectionLinesFromProject(project, [sec], catalogs, materials)[sec.id] || [];
+    }
+    return emptyFarmSectionsState([sec], catalogs, materials)[sec.id] || [];
+  };
+
+  if (project && hydratedProjectId !== project.id) {
+    lines = farmSectionLinesFromProject(project, sections, catalogs, materials);
+    hydratedProjectId = project.id;
+  } else if (missingFarmSectionIds(lines, sections).length) {
+    lines = mergeMissingFarmSectionLines(lines, {
+      sections,
+      catalogs,
+      materials,
+      hydrateSection,
+    });
+  }
+  const enriched = enrichFarmSectionLinesCatalogDisplay(lines, materials);
+  return {
+    ...state,
+    sections,
+    farmSectionLines: enriched,
+    hydratedProjectId,
+    farmReady: isFarmSectionMapComplete(enriched, sections),
   };
 }
 

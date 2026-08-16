@@ -8,6 +8,7 @@ import {
   isProvenLegacyFrameBomTwin,
   resolveBuilderPrefixedStellageId,
 } from "./frameBomProjectItems.js";
+import { resolveFarmSectionId } from "./farmBuilderHydration.js";
 
 export const PROJECT_ITEM_OWNERSHIP = {
   FRAME: "frame",
@@ -42,6 +43,14 @@ export function classifyProjectItemOwnership(item, builderContext = {}) {
     isProvenLegacyFrameBomTwin(item, canonicalFrameItems)
   ) {
     return PROJECT_ITEM_OWNERSHIP.FRAME;
+  }
+
+  const sid = resolveFarmSectionId(item);
+  const farmIds = builderContext.farmSectionIds;
+  if (sid && farmIds instanceof Set) {
+    return farmIds.has(sid)
+      ? PROJECT_ITEM_OWNERSHIP.BUILDER
+      : PROJECT_ITEM_OWNERSHIP.AMBIGUOUS;
   }
 
   const section = String(item.section || item.module || "").trim();

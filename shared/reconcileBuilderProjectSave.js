@@ -124,13 +124,17 @@ export function reconcileBuilderItemsAgainstDb({
   incomingItems = [],
   stellageConfigs = [],
   materials = [],
+  farmSectionIds,
+  farmSectionNames,
 }) {
-  const farmSectionNames = farmSectionNamesFromItems(incomingItems);
+  const names = farmSectionNames != null
+    ? farmSectionNames
+    : farmSectionNamesFromItems(incomingItems);
   const activeStellageIds = activeStellageIdsFromConfigs(stellageConfigs);
   const result = buildProjectItemsAfterBuilderSave({
     existingItems: dbItems,
     generatedBuilderItems: incomingItems,
-    builderContext: { farmSectionNames, activeStellageIds },
+    builderContext: { farmSectionNames: names, farmSectionIds, activeStellageIds },
     materials,
   });
   return {
@@ -172,7 +176,7 @@ export function buildBuilderSaveWarnings(meta = {}) {
  * Apply builder patch on top of live DB project without wiping admin state.
  * Returns a safe patch for updateProject (items / manualParams / status adjusted).
  */
-export function reconcileBuilderProjectPatch(dbProject, patch = {}, { materials = [] } = {}) {
+export function reconcileBuilderProjectPatch(dbProject, patch = {}, { materials = [], farmSectionIds, farmSectionNames } = {}) {
   if (!dbProject) {
     const err = new Error("Project not found for builder reconcile");
     err.code = "NOT_FOUND";
@@ -189,7 +193,7 @@ export function reconcileBuilderProjectPatch(dbProject, patch = {}, { materials 
     };
   }
 
-  const { expectedRevision, builderSave, saveSource, builderSaveMode, ...rest } = patch;
+  const { expectedRevision, builderSave, saveSource, builderSaveMode, builderFarmHydration, ...rest } = patch;
   const safe = { ...rest, builderSave: true };
 
   if (Object.prototype.hasOwnProperty.call(patch, "status") || patch.status != null) {
@@ -203,11 +207,16 @@ export function reconcileBuilderProjectPatch(dbProject, patch = {}, { materials 
   }
 
   if (Array.isArray(patch.items)) {
+    const hyd = patch.builderFarmHydration;
+    const ids = farmSectionIds
+      || (Array.isArray(hyd?.sectionIds) ? hyd.sectionIds : undefined);
     const reconciled = reconcileBuilderItemsAgainstDb({
       dbItems: dbProject.items || [],
       incomingItems: patch.items,
       stellageConfigs: patch.stellageConfigs != null ? patch.stellageConfigs : dbProject.stellageConfigs,
       materials,
+      farmSectionIds: ids,
+      farmSectionNames,
     });
     if (reconciled.blocked) {
       const err = new Error(reconciled.invariantErrors.join("; ") || "Builder reconcile blocked");

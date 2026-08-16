@@ -319,6 +319,7 @@ function migrateDb() {
   // current meaning, so no backfill UPDATE is needed.
   addCol("project_items", "material_overridden", "INTEGER NOT NULL DEFAULT 0");
   addCol("project_items", "spec_comment", "TEXT DEFAULT ''");
+  addCol("project_items", "farm_section_id", "TEXT DEFAULT ''");
   addCol("suppliers", "public_comment", "TEXT DEFAULT ''");
   addCol("projects", "planner_plan", "TEXT NOT NULL DEFAULT '{}'");
   addCol("projects", "planner_sync_at", "TEXT DEFAULT ''");
@@ -595,6 +596,7 @@ export function rowToItem(row) {
     sourceType: row.source_type || "",
     sourceKey: row.source_key || "",
     sourceObjectIds: (() => { try { return JSON.parse(row.source_object_ids || "[]"); } catch { return []; } })(),
+    farmSectionId: row.farm_section_id || "",
     pipeCuts: parsePipeCutsFromDb(row.pipe_cuts, row.client_note || row.tech_note),
     breakerSpecs: parseBreakerSpecsFromDb(row.breaker_specs, row.client_note || row.tech_note),
     flowSpecs: parseFlowSpecsFromDb(row.flow_specs, row.client_note || row.tech_note, row.link),

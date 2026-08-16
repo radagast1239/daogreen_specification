@@ -60,6 +60,7 @@ import {
   stellagesForProjectSave,
   isMeaningfulRackDraft,
   validateStellageForFrameDrawing,
+  reconcileFarmBuilderHydration,
 } from "../../lib/projectBuilderHydrate.js";
 
 import {
@@ -69,6 +70,16 @@ import {
   projectLinesFromCatalog,
   resolveFarmSections,
 } from "../../lib/farmSectionsConfig.js";
+import {
+  BUILDER_FARM_HYDRATION_INCOMPLETE,
+  BUILDER_FARM_HYDRATION_MESSAGE,
+  assertFarmSectionMapComplete,
+  buildBuilderFarmHydration,
+  farmBuilderSourcesReady,
+  formatFarmSectionBadge,
+  isFarmSectionMapComplete,
+  farmBuilderHydrationError,
+} from "../../../shared/farmBuilderHydration.js";
 import {
   activeLines,
   buildProjectFromBuilder,
@@ -81,7 +92,6 @@ import StellagePhotoField, { StellagePhotoThumb } from "../../components/Stellag
 import {
   draftFromStellagePreset,
   duplicateStellageInstance,
-  emptyFarmSectionsState,
   presetPayloadFromDraft,
 } from "../../lib/presetHelpers.js";
 import { formatStellageParamsSummary } from "../../lib/stellagePresetParams.js";
@@ -205,7 +215,7 @@ export default function ProjectBuilderPage() {
   const [draft, setDraft] = useState(null);
   const [farmSectionLines, setFarmSectionLines] = useState({});
   const [activeFarmSection, setActiveFarmSection] = useState(null);
-  const [farmLoaded, setFarmLoaded] = useState(false);
+  const farmHydratedProjectIdRef = useRef(null);
   // New /new: empty rooms. Hydrate from project when projectId is present.
   const [rooms, setRooms] = useState([]);
   const [activeCoolingRoomId, setActiveCoolingRoomId] = useState(null);
@@ -237,8 +247,6 @@ export default function ProjectBuilderPage() {
         setNameTouched(true);
         setStellages(hydrated.stellages);
         setRooms(hydrated.rooms);
-        setFarmSectionLines(hydrated.farmSectionLines);
-        setFarmLoaded(hydrated.farmLoaded);
         setLoadedProjectId(project.id);
         setLoadedProject(project);
         // Keep current draft when only editRack changed (return from constructor).
@@ -256,9 +264,9 @@ export default function ProjectBuilderPage() {
         if (!cancelled) setProjectLoading(false);
       });
     return () => { cancelled = true; };
-    // editRack must NOT retrigger hydrate — clearing editRack from URL used to
-    // reload the project, wipe draft, and auto-create an empty "Стеллаж 2".
-  }, [savedProjectIdFromUrl, farmSettings, farmCatalogs, stellageCatalogs, actions, error, state.materials]);
+    // Farm map hydration is owned by the readiness effect below. Materials must
+    // not retrigger this project load — that was wiping local farm draft.
+  }, [savedProjectIdFromUrl, farmSettings, stellageCatalogs, actions, error]);
 
   useEffect(() => {
     const fromUrl = String(searchParams.get("editRack") || "").trim();
@@ -302,7 +310,9 @@ export default function ProjectBuilderPage() {
   }, [searchParams, step]);
 
   const sections = useMemo(
-    () => filterSectionsForFarmType(resolveFarmSections(farmSettings || {}), form.type),
+    () => farmSettings
+      ? filterSectionsForFarmType(resolveFarmSections(farmSettings), form.type)
+      : [],
     [farmSettings, form.type]
   );
   const stellageMods = state.modules.filter((m) => m.type === "stellage");
@@ -356,13 +366,48 @@ export default function ProjectBuilderPage() {
 
   // Do not auto-create empty rack drafts — user starts a stellage explicitly.
 
+  const farmSourcesReady = farmBuilderSourcesReady({
+    settingsResolved: farmSettings != null,
+    materialsResolved: state.materialsLoaded === true,
+    projectResolved: !savedProjectIdFromUrl || (!!loadedProject && !projectLoading),
+  });
+  const farmLoaded = farmSourcesReady && isFarmSectionMapComplete(farmSectionLines, sections);
+
   useEffect(() => {
-    if (step === "general" && !farmLoaded && sections.length) {
-      setFarmSectionLines(emptyFarmSectionsState(sections, farmCatalogs, state.materials));
+    farmHydratedProjectIdRef.current = null;
+  }, [savedProjectIdFromUrl]);
+
+  useEffect(() => {
+    if (!farmSourcesReady || !sections.length) return;
+    setFarmSectionLines((prev) => {
+      const next = reconcileFarmBuilderHydration({
+        settings: farmSettings,
+        catalogs: farmCatalogs,
+        materials: state.materials,
+        materialsLoaded: true,
+        project: loadedProject,
+        projectId: savedProjectIdFromUrl,
+        projectLoading: false,
+        farmType: form.type,
+        farmSectionLines: prev,
+        hydratedProjectId: farmHydratedProjectIdRef.current,
+      });
+      farmHydratedProjectIdRef.current = next.hydratedProjectId || null;
+      return next.farmSectionLines;
+    });
+    if (!activeFarmSection && sections[0]?.id) {
       setActiveFarmSection(sections[0].id);
-      setFarmLoaded(true);
     }
-  }, [step, farmLoaded, sections, farmCatalogs, state.materials]);
+  }, [
+    farmSourcesReady,
+    farmSettings,
+    farmCatalogs,
+    state.materials,
+    sections,
+    loadedProject,
+    savedProjectIdFromUrl,
+    form.type,
+  ]);
 
   const effectiveFarmSectionId = useMemo(() => {
     if (!sections.length) return null;
@@ -383,6 +428,13 @@ export default function ProjectBuilderPage() {
     () => Object.values(farmSectionLines).some((lines) => activeLines(lines || []).length > 0),
     [farmSectionLines]
   );
+
+  const assertFarmReadyToSave = () => {
+    if (!farmSourcesReady || !isFarmSectionMapComplete(farmSectionLines, sections)) {
+      throw farmBuilderHydrationError();
+    }
+    assertFarmSectionMapComplete(farmSectionLines, sections);
+  };
 
   const goToStep = async (next) => {
     if (next === step) return;
@@ -431,6 +483,15 @@ export default function ProjectBuilderPage() {
         draftForSave = null;
       }
     }
+    const willSave = shouldUpdateDraftOnStepChange(loadedProjectId) && form.name.trim();
+    if (willSave) {
+      try {
+        assertFarmReadyToSave();
+      } catch (e) {
+        error(e.message || BUILDER_FARM_HYDRATION_MESSAGE);
+        return;
+      }
+    }
     setStep(next);
     setSearchParams((prev) => {
       const p = new URLSearchParams(prev);
@@ -438,8 +499,12 @@ export default function ProjectBuilderPage() {
       return p;
     }, { replace: true });
     // Never create on step change — only update an already-saved draft.
-    if (shouldUpdateDraftOnStepChange(loadedProjectId) && form.name.trim()) {
-      saveDraftSilently(next, { draftOverride: draftForSave, stellagesOverride: stellagesForSave }).catch(() => {});
+    if (willSave) {
+      saveDraftSilently(next, { draftOverride: draftForSave, stellagesOverride: stellagesForSave }).catch((e) => {
+        if (e?.code === BUILDER_FARM_HYDRATION_INCOMPLETE) {
+          error(e.message || BUILDER_FARM_HYDRATION_MESSAGE);
+        }
+      });
     }
   };
 
@@ -454,8 +519,10 @@ export default function ProjectBuilderPage() {
     ) {
       return;
     }
-    if (farmHasSelections) setFarmSectionLines({});
-    setFarmLoaded(false);
+    if (farmHasSelections) {
+      setFarmSectionLines({});
+      farmHydratedProjectIdRef.current = null;
+    }
     set("type", newType);
   };
 
@@ -700,12 +767,17 @@ export default function ProjectBuilderPage() {
   } = {}) => {
     const draftResolved = draftOverride !== undefined ? draftOverride : draft;
     const stellagesResolved = Array.isArray(stellagesOverride) ? stellagesOverride : stellages;
-    const farmSections = sections.map((sec) => ({
-      sectionId: sec.id,
-      sectionName: sec.name,
-      defaultResponsible: sec.defaultResponsible || "",
-      items: farmSectionLines[sec.id] || [],
-    }));
+    const farmSections = sections.map((sec) => {
+      if (!Array.isArray(farmSectionLines[sec.id])) {
+        throw farmBuilderHydrationError();
+      }
+      return {
+        sectionId: sec.id,
+        sectionName: sec.name,
+        defaultResponsible: sec.defaultResponsible || "",
+        items: farmSectionLines[sec.id],
+      };
+    });
     const built = buildProjectFromBuilder({
       form: {
         ...form,
@@ -729,11 +801,12 @@ export default function ProjectBuilderPage() {
     if (loadedProject?.items?.length) {
       const stellageList = stellagesForProjectSave(stellagesResolved, draftResolved);
       const farmSectionNames = new Set(farmSections.map((s) => s.sectionName).filter(Boolean));
+      const farmSectionIds = new Set(farmSections.map((s) => s.sectionId).filter(Boolean));
       const activeStellageIds = new Set(stellageList.map((st) => st.id).filter(Boolean));
       const mergeResult = buildProjectItemsAfterBuilderSave({
         existingItems: loadedProject.items,
         generatedBuilderItems: built.items,
-        builderContext: { farmSectionNames, activeStellageIds },
+        builderContext: { farmSectionNames, farmSectionIds, activeStellageIds },
         materials: state.materials,
       });
       if (mergeResult.blocked) {
@@ -811,6 +884,7 @@ export default function ProjectBuilderPage() {
     if (!canSubmitNewProject(form)) {
       throw new Error("Укажите название и клиента на шаге «Проект».");
     }
+    assertFarmReadyToSave();
     if (!silent) setDraftSaving(true);
     try {
       const effectiveStatus = resolveSaveStatus(status);
@@ -820,6 +894,7 @@ export default function ProjectBuilderPage() {
         ...buildProjectPayload({ status: effectiveStatus, nextStep, draftOverride, stellagesOverride }),
         builderSave: true,
         builderSaveMode: "full",
+        builderFarmHydration: buildBuilderFarmHydration(sections),
       };
       if (loadedProjectId) {
         const updated = await actions.projectUpdate(
@@ -1600,9 +1675,7 @@ export default function ProjectBuilderPage() {
                   <span className="muted" style={{ display: "block", fontWeight: 400, fontSize: 10.5, marginTop: 2 }}>
                     {GROUP_LABEL[sec.group] || "Раздел"}
                     {" · "}
-                    {(farmSectionLines[sec.id] || []).length} поз.
-                    {countIncluded(farmSectionLines[sec.id] || []) > 0 &&
-                      ` · ${countIncluded(farmSectionLines[sec.id] || [])} отм.`}
+                    {formatFarmSectionBadge(farmSectionLines, sec.id)}
                   </span>
                 </button>
               ))}
@@ -1620,7 +1693,7 @@ export default function ProjectBuilderPage() {
               </div>
 
               <SpecPickerTable
-                lines={farmSectionLines[effectiveFarmSectionId] || []}
+                lines={Array.isArray(farmSectionLines[effectiveFarmSectionId]) ? farmSectionLines[effectiveFarmSectionId] : []}
                 onChange={(lines) =>
                   setFarmSectionLines((s) => ({ ...s, [effectiveFarmSectionId]: lines }))
                 }

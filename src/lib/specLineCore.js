@@ -87,6 +87,7 @@ export function blankLine(overrides = {}) {
     itemType: "material",
     clientSection: "",
     clientSubsection: "",
+    farmSectionId: "",
     includedInProject: true,
     visibleToClient: true,
     ...overrides,
@@ -178,15 +179,18 @@ export function hydrateCatalogEditorLine(ln, materials) {
   if (stored.materialId) {
     const mat = materials.find((m) => m.id === stored.materialId);
     if (!mat) {
-      return blankLine({
+      return {
+        ...ln,
         materialId: stored.materialId,
         id: ln.id,
         qty,
         defaultQty: qty,
-        subcategory: sub,
-        farmGroup: sub,
+        subcategory: sub || ln.subcategory || "",
+        farmGroup: sub || ln.farmGroup || "",
         included,
-      });
+        specComment: String(ln.specComment || ""),
+        farmSectionId: ln.farmSectionId || "",
+      };
     }
     const hydrated = mergeLineSpecOverrides(
       {
@@ -203,6 +207,8 @@ export function hydrateCatalogEditorLine(ln, materials) {
     );
     return {
       ...hydrated,
+      farmSectionId: ln.farmSectionId || hydrated.farmSectionId || "",
+      specComment: String(ln.specComment || ""),
       ...(ln.priceOverridden ? { price: Number(ln.price) || 0, priceOverridden: true } : {}),
       ...(ln.linkOverridden ? { link: ln.link || "", linkOverridden: true } : {}),
       ...(ln.linkAltOverridden ? { linkAlt: ln.linkAlt || "", linkAltOverridden: true } : {}),
@@ -219,6 +225,8 @@ export function hydrateCatalogEditorLine(ln, materials) {
     subcategory: sub,
     farmGroup: sub,
     included,
+    specComment: String(ln.specComment || ""),
+    farmSectionId: ln.farmSectionId || "",
   });
 }
 

@@ -19,6 +19,7 @@ import { isFrameBomLine, resolveBuilderPrefixedStellageId } from "./frameBomProj
 
 function buildContext(builderContext = {}, existingItems = []) {
   const farmSectionNames = builderContext.farmSectionNames;
+  const farmSectionIds = builderContext.farmSectionIds;
   const activeStellageIds = builderContext.activeStellageIds;
   // Fail-closed: an empty / missing / unusable rack set means "unknown", never
   // "this project has no racks any more". undefined disables rack filtering, so
@@ -31,6 +32,14 @@ function buildContext(builderContext = {}, existingItems = []) {
   } else {
     resolvedActive = undefined;
   }
+  let resolvedFarmIds;
+  if (farmSectionIds instanceof Set) {
+    resolvedFarmIds = farmSectionIds;
+  } else if (Array.isArray(farmSectionIds)) {
+    resolvedFarmIds = new Set(farmSectionIds.map((id) => String(id)));
+  } else {
+    resolvedFarmIds = undefined;
+  }
   return {
     ...builderContext,
     existingItems,
@@ -38,6 +47,7 @@ function buildContext(builderContext = {}, existingItems = []) {
       farmSectionNames instanceof Set
         ? farmSectionNames
         : new Set(Array.isArray(farmSectionNames) ? farmSectionNames : []),
+    farmSectionIds: resolvedFarmIds,
     activeStellageIds: resolvedActive,
   };
 }
