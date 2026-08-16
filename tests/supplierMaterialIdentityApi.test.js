@@ -256,3 +256,59 @@ describe("supplier site validation", () => {
     expect(patched.body.code).toBe("SUPPLIER_SITE_UNSAFE");
   });
 });
+
+describe("F-01 HTTP explicit null", () => {
+  it("POST supplierId:null + GROST does not auto-link", async () => {
+    seedSupplier("sup_a", "GROST");
+    const created = await request("POST", "/api/materials", {
+      name: "Bolt",
+      unit: "шт.",
+      defaultQty: 1,
+      module: "general",
+      modules: ["general"],
+      supplierId: null,
+      supplier: "GROST",
+    });
+    expect(created.status).toBe(201);
+    expect(created.body.supplierId).toBeNull();
+    expect(created.body.supplier).toBe("GROST");
+    expect(materialRow(created.body.id).supplier_id).toBeNull();
+  });
+
+  it("PATCH supplierId:null unlinks a previously linked material", async () => {
+    seedSupplier("sup_a", "GROST");
+    const created = await request("POST", "/api/materials", {
+      name: "Bolt",
+      unit: "шт.",
+      defaultQty: 1,
+      module: "general",
+      modules: ["general"],
+      supplierId: "sup_a",
+    });
+    const updated = await request("PATCH", `/api/materials/${created.body.id}`, {
+      supplierId: null,
+      supplier: "GROST",
+    });
+    expect(updated.status).toBe(200);
+    expect(updated.body.supplierId).toBeNull();
+    expect(materialRow(created.body.id).supplier_id).toBeNull();
+  });
+
+  it("PATCH without supplierId keeps identity", async () => {
+    seedSupplier("sup_a", "GROST");
+    const created = await request("POST", "/api/materials", {
+      name: "Bolt",
+      unit: "шт.",
+      defaultQty: 1,
+      module: "general",
+      modules: ["general"],
+      supplierId: "sup_a",
+    });
+    const updated = await request("PATCH", `/api/materials/${created.body.id}`, {
+      clientNote: "x",
+    });
+    expect(updated.status).toBe(200);
+    expect(updated.body.supplierId).toBe("sup_a");
+    expect(materialRow(created.body.id).supplier_id).toBe("sup_a");
+  });
+});

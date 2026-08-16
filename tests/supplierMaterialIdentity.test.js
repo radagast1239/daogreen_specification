@@ -25,6 +25,7 @@ let getMaterial;
 let backfillExactSupplierIds;
 let resolveMaterialSupplierLink;
 let countMaterialsUsingSupplier;
+let applyExactSupplierIdentityForImport;
 
 beforeAll(async () => {
   const dbMod = await import("../backend/src/db.js");
@@ -39,6 +40,7 @@ beforeAll(async () => {
   backfillExactSupplierIds = identityMod.backfillExactSupplierIds;
   resolveMaterialSupplierLink = identityMod.resolveMaterialSupplierLink;
   countMaterialsUsingSupplier = identityMod.countMaterialsUsingSupplier;
+  applyExactSupplierIdentityForImport = identityMod.applyExactSupplierIdentityForImport;
 });
 
 afterAll(() => {
@@ -73,15 +75,18 @@ function emptySupplierIdCount() {
 }
 
 describe("exact automap only", () => {
-  it("links on exact name equality and ignores trim/case variants", () => {
+  it("generic resolver never exact-name auto-links, even for an existing name", () => {
     seedSupplier("sup_a", "ООО Поставщик");
     expect(resolveMaterialSupplierLink(db, { supplier: "ООО Поставщик" })).toEqual({
-      supplierId: "sup_a",
+      supplierId: null,
+      supplier: "ООО Поставщик",
+    });
+    expect(resolveMaterialSupplierLink(db, { supplierId: null, supplier: "ООО Поставщик" })).toEqual({
+      supplierId: null,
       supplier: "ООО Поставщик",
     });
     expect(resolveMaterialSupplierLink(db, { supplier: "ООО Поставщик " }).supplierId).toBeNull();
     expect(resolveMaterialSupplierLink(db, { supplier: "ооо поставщик" }).supplierId).toBeNull();
-    expect(resolveMaterialSupplierLink(db, { supplier: " ООО Поставщик" }).supplierId).toBeNull();
   });
 
   it("backfills only exact unique matches and leaves unmatched NULL", () => {
@@ -110,14 +115,24 @@ describe("exact automap only", () => {
     db.prepare(`
       INSERT INTO materials (id, name, unit, module, category, supplier, supplier_id)
       VALUES
-        ('m1', 'M1', 'шт.', 'g', 'Прочее', 'Card A', ''),
-        ('m2', 'M2', 'шт.', 'g', 'Прочее', 'No Card', '')
+        ('m1', 'M1', 'шт.', 'g', 'Прочее', 'Card A', NULL),
+        ('m2', 'M2', 'шт.', 'g', 'Прочее', 'No Card', NULL)
     `).run();
     backfillExactSupplierIds(db);
     backfillExactSupplierIds(db);
     expect(dbSupplierId("m1")).toBe("sup_a");
     expect(dbSupplierId("m2")).toBeNull();
     expect(emptySupplierIdCount()).toBe(0);
+  });
+
+  it("rejects empty-string supplier_id at the database FK boundary", () => {
+    seedSupplier("sup_a", "Card A");
+    expect(() => {
+      db.prepare(`
+        INSERT INTO materials (id, name, unit, module, category, supplier, supplier_id)
+        VALUES ('m1', 'M1', 'шт.', 'g', 'Прочее', 'Card A', '')
+      `).run();
+    }).toThrow(/FOREIGN KEY constraint failed/);
   });
 
   it("cannot persist two supplier cards with the same exact name", () => {
@@ -157,7 +172,7 @@ describe("material write path", () => {
     expect(dbSupplierId(material.id)).toBeNull();
   });
 
-  it("relinks on exact name write and unlinks to NULL when text no longer matches", () => {
+  it("does not infer identity from a name-only create or update", () => {
     seedSupplier("sup_a", "Card A");
     const material = createMaterial({
       name: "X",
@@ -167,12 +182,22 @@ describe("material write path", () => {
       modules: ["general"],
       supplier: "Card A",
     });
-    expect(material.supplierId).toBe("sup_a");
+    expect(material.supplierId).toBeNull();
+    expect(material.supplier).toBe("Card A");
+    expect(dbSupplierId(material.id)).toBeNull();
 
-    const cleared = updateMaterial(material.id, { supplier: "Local supplier" });
+    const linked = createMaterial({
+      name: "Y",
+      unit: "шт.",
+      defaultQty: 1,
+      module: "general",
+      modules: ["general"],
+      supplierId: "sup_a",
+    });
+    const cleared = updateMaterial(linked.id, { supplier: "Local supplier" });
     expect(cleared.supplierId).toBeNull();
     expect(cleared.supplier).toBe("Local supplier");
-    expect(dbSupplierId(material.id)).toBeNull();
+    expect(dbSupplierId(linked.id)).toBeNull();
   });
 
   it("rejects an unknown supplierId", () => {
@@ -229,38 +254,113 @@ describe("material write path", () => {
 });
 
 describe("excel-style exact name import", () => {
-  it("maps an exact supplier name and leaves unmatched free text NULL", () => {
+  it("maps an exact supplier name only in the named import boundary", () => {
     seedSupplier("sup_a", "Card A");
-    const linked = createMaterial({
+    const [linked, free] = applyExactSupplierIdentityForImport(db, [
+      { name: "Imported exact", supplier: "Card A" },
+      { name: "Imported free", supplier: "Card A " },
+    ]);
+    expect(linked).toEqual({ name: "Imported exact", supplier: "Card A", supplierId: "sup_a" });
+    expect(free).toEqual({ name: "Imported free", supplier: "Card A ", supplierId: null });
+    const created = createMaterial({
       name: "Imported exact",
       unit: "шт.",
       defaultQty: 0,
       module: "general",
       modules: ["general"],
-      supplier: "Card A",
+      ...linked,
     });
-    const free = createMaterial({
-      name: "Imported free",
-      unit: "шт.",
-      defaultQty: 0,
-      module: "general",
-      modules: ["general"],
-      supplier: "Card A ",
-    });
-    expect(linked.supplierId).toBe("sup_a");
-    expect(linked.supplier).toBe("Card A");
-    expect(free.supplierId).toBeNull();
-    expect(free.supplier).toBe("Card A ");
+    expect(created.supplierId).toBe("sup_a");
     expect(emptySupplierIdCount()).toBe(0);
   });
 });
 
+describe("F-01 explicit null vs absent supplierId", () => {
+  function basePayload(extra) {
+    return {
+      name: "Bolt",
+      unit: "шт.",
+      defaultQty: 1,
+      module: "general",
+      modules: ["general"],
+      ...extra,
+    };
+  }
+
+  it("CREATE supplierId:null + existing name stays NULL free-text", () => {
+    seedSupplier("sup_a", "GROST");
+    const material = createMaterial(basePayload({ supplierId: null, supplier: "GROST" }));
+    expect(material.supplierId).toBeNull();
+    expect(material.supplier).toBe("GROST");
+    expect(dbSupplierId(material.id)).toBeNull();
+  });
+
+  it("CREATE supplierId empty/whitespace + existing name stays NULL", () => {
+    seedSupplier("sup_a", "GROST");
+    const empty = createMaterial(basePayload({ name: "E", supplierId: "", supplier: "GROST" }));
+    const spaces = createMaterial(basePayload({ name: "S", supplierId: "   ", supplier: "GROST" }));
+    expect(dbSupplierId(empty.id)).toBeNull();
+    expect(dbSupplierId(spaces.id)).toBeNull();
+    expect(empty.supplier).toBe("GROST");
+    expect(spaces.supplier).toBe("GROST");
+  });
+
+  it("UPDATE linked material with explicit null unlinks and keeps free-text", () => {
+    seedSupplier("sup_a", "GROST");
+    const material = createMaterial(basePayload({ supplierId: "sup_a" }));
+    expect(dbSupplierId(material.id)).toBe("sup_a");
+    const updated = updateMaterial(material.id, { supplierId: null, supplier: "GROST" });
+    expect(updated.supplierId).toBeNull();
+    expect(updated.supplier).toBe("GROST");
+    expect(dbSupplierId(material.id)).toBeNull();
+  });
+
+  it("PATCH unrelated field without supplierId keeps the existing link", () => {
+    seedSupplier("sup_a", "GROST");
+    const material = createMaterial(basePayload({ supplierId: "sup_a" }));
+    const updated = updateMaterial(material.id, { clientNote: "hello" });
+    expect(updated.supplierId).toBe("sup_a");
+    expect(updated.supplier).toBe("GROST");
+    expect(dbSupplierId(material.id)).toBe("sup_a");
+    expect(updated.clientNote).toBe("hello");
+  });
+
+  it("supplierId omitted + free-text supplier does not infer identity", () => {
+    seedSupplier("sup_a", "GROST");
+    const created = createMaterial(basePayload({ supplier: "GROST" }));
+    expect(created.supplierId).toBeNull();
+    const linked = createMaterial(basePayload({ name: "L", supplierId: "sup_a" }));
+    const patched = updateMaterial(linked.id, { supplier: "GROST" });
+    expect(patched.supplierId).toBeNull();
+    expect(patched.supplier).toBe("GROST");
+  });
+
+  it("supplierId wins over conflicting supplier text", () => {
+    seedSupplier("sup_a", "Card A");
+    const material = createMaterial(basePayload({ supplierId: "sup_a", supplier: "WRONG" }));
+    expect(material.supplierId).toBe("sup_a");
+    expect(material.supplier).toBe("Card A");
+  });
+
+  it("unknown supplierId is rejected with no partial row", () => {
+    const before = db.prepare("SELECT COUNT(*) AS c FROM materials").get().c;
+    expect(() => createMaterial(basePayload({ supplierId: "missing" }))).toThrow(/Supplier not found/);
+    expect(db.prepare("SELECT COUNT(*) AS c FROM materials").get().c).toBe(before);
+  });
+});
+
 describe("fresh schema", () => {
-  it("creates materials.supplier_id as a nullable TEXT column", () => {
+  it("creates materials.supplier_id as a nullable TEXT column with ON DELETE RESTRICT", () => {
     initDb();
     const col = db.prepare("PRAGMA table_info(materials)").all().find((c) => c.name === "supplier_id");
     expect(col).toBeTruthy();
     expect(col.notnull).toBe(0);
     expect(col.dflt_value).toBeNull();
+    const fks = db.prepare("PRAGMA foreign_key_list(materials)").all()
+      .filter((fk) => fk.from === "supplier_id");
+    expect(fks.length).toBeGreaterThan(0);
+    expect(fks[0].table).toBe("suppliers");
+    expect(fks[0].on_delete.toLowerCase()).toBe("restrict");
+    expect(db.prepare("PRAGMA foreign_keys").get().foreign_keys).toBe(1);
   });
 });

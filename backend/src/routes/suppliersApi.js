@@ -3,6 +3,7 @@ import { db } from "../db.js";
 import { uid } from "../services/buildItems.js";
 import {
   countMaterialsUsingSupplier,
+  isSupplierForeignKeyError,
   syncLinkedMaterialSupplierText,
 } from "../services/supplierMaterialIdentity.js";
 import { normalizeSafeExternalUrl } from "../../../shared/safeExternalUrl.js";
@@ -114,14 +115,35 @@ router.patch("/:id", (req, res) => {
 router.delete("/:id", (req, res) => {
   const cur = GET.get(req.params.id);
   if (!cur) return res.status(404).json({ error: "Not found" });
-  const materialCount = countMaterialsUsingSupplier(db, { id: cur.id, name: cur.name });
-  if (materialCount > 0) {
-    return res.status(409).json({
-      code: "SUPPLIER_IN_USE",
-      materialCount,
+  try {
+    const run = db.transaction(() => {
+      const materialCount = countMaterialsUsingSupplier(db, { id: cur.id, name: cur.name });
+      if (materialCount > 0) {
+        const error = new Error("Supplier in use");
+        error.code = "SUPPLIER_IN_USE";
+        error.status = 409;
+        error.materialCount = materialCount;
+        throw error;
+      }
+      DELETE.run(cur.id);
     });
+    run();
+  } catch (e) {
+    if (e.code === "SUPPLIER_IN_USE") {
+      return res.status(409).json({
+        code: "SUPPLIER_IN_USE",
+        materialCount: e.materialCount,
+      });
+    }
+    if (isSupplierForeignKeyError(e)) {
+      const materialCount = countMaterialsUsingSupplier(db, { id: cur.id, name: cur.name });
+      return res.status(409).json({
+        code: "SUPPLIER_IN_USE",
+        materialCount,
+      });
+    }
+    throw e;
   }
-  DELETE.run(cur.id);
   res.status(204).end();
 });
 

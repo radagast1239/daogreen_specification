@@ -13,7 +13,7 @@ import { runSqlMigrations } from "./migrations/runner.js";
 import { resolveProjectPlanFields } from "./plannerPlanState.js";
 import { normalizeProjectCurrency } from "../../shared/projectCurrency.js";
 import { normalizeMarketScope } from "../../shared/marketScope.js";
-import { backfillExactSupplierIds } from "./services/supplierMaterialIdentity.js";
+import { backfillExactSupplierIds, MATERIALS_SUPPLIER_ID_FK } from "./services/supplierMaterialIdentity.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const dbPath = process.env.DATABASE_PATH || path.join(__dirname, "../data/daogreen.db");
@@ -94,7 +94,7 @@ export function initDb() {
       subcategory TEXT DEFAULT '',
       item_type TEXT NOT NULL DEFAULT 'material',
       supplier TEXT DEFAULT '',
-      supplier_id TEXT,
+      supplier_id TEXT REFERENCES suppliers(id) ON DELETE RESTRICT,
       link TEXT DEFAULT '',
       link_alt TEXT DEFAULT '',
       photo_url TEXT DEFAULT '',
@@ -220,7 +220,7 @@ function migrateDb() {
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
   `);
-  addCol("materials", "supplier_id", "TEXT");
+  addCol("materials", "supplier_id", MATERIALS_SUPPLIER_ID_FK);
   backfillExactSupplierIds(db);
   db.exec(`
     CREATE INDEX IF NOT EXISTS idx_materials_supplier_id ON materials(supplier_id);

@@ -15,6 +15,8 @@ import {
   upsertModule,
 } from "./materials.js";
 import { parseExcelBuffer } from "../services/excelImport.js";
+import { db } from "../db.js";
+import { applyExactSupplierIdentityForImport } from "../services/supplierMaterialIdentity.js";
 import {
   attachImagesToMaterials,
   extractExcelImages,
@@ -276,8 +278,9 @@ router.post("/import/excel", spreadsheetUploadSingle("file"), async (req, res) =
       const images = await extractExcelImages(req.file.buffer, wb.SheetNames);
       photosLinked = await attachImagesToMaterials(result.materials, images, uploadDir);
     }
-    const count = bulkUpsertMaterials(result.materials, mode);
-    res.json({ ...result, imported: count, photosLinked });
+    const identified = applyExactSupplierIdentityForImport(db, result.materials);
+    const count = bulkUpsertMaterials(identified, mode);
+    res.json({ ...result, materials: identified, imported: count, photosLinked });
   } catch (e) {
     if (sendImportError(res, e, "import/excel")) return;
     if (sendMaterialCatalogError(res, e)) return;

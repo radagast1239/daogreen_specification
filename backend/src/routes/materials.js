@@ -49,6 +49,7 @@ import { assertMaterialCanonicalCatalogCompatible } from "../services/canonicalM
 import {
   resolveMaterialSupplierFromPatch,
   resolveMaterialSupplierLink,
+  isSupplierForeignKeyError,
 } from "../services/supplierMaterialIdentity.js";
 
 const INSERT_MAT = db.prepare(`
@@ -239,13 +240,20 @@ export function getMaterial(id) {
 
 export function createMaterial(data) {
   const catalogScope = materialCatalogScopeWrite(data);
-  const supplierLink = resolveMaterialSupplierLink(db, {
-    supplierId: data?.supplierId,
-    supplier: data?.supplier,
-  });
+  const supplierLink = resolveMaterialSupplierLink(db, data || {});
   const p = matToParams({ ...data, catalogScope, ...supplierLink });
   assertMaterialCanonicalCatalogCompatible(rowToMaterial(p));
-  INSERT_MAT.run(p);
+  try {
+    INSERT_MAT.run(p);
+  } catch (e) {
+    if (isSupplierForeignKeyError(e)) {
+      const error = new Error("Supplier not found");
+      error.code = "SUPPLIER_NOT_FOUND";
+      error.status = 404;
+      throw error;
+    }
+    throw e;
+  }
   const m = getMaterial(p.id);
   syncMaterialFarmSectionCatalog(m);
   return m;
@@ -255,7 +263,6 @@ export function updateMaterial(id, patch, { changedBy = "admin" } = {}) {
   const cur = getMaterial(id);
   if (!cur) return null;
   const catalogScopePatch = materialCatalogScopeWrite(patch, { missing: undefined });
-  
   const supplierLink = resolveMaterialSupplierFromPatch(db, cur, patch);
   const merged = {
     ...cur,
@@ -284,7 +291,17 @@ export function updateMaterial(id, patch, { changedBy = "admin" } = {}) {
       changedBy
     );
   }
-  UPDATE_MAT.run(matToParams(merged, id));
+  try {
+    UPDATE_MAT.run(matToParams(merged, id));
+  } catch (e) {
+    if (isSupplierForeignKeyError(e)) {
+      const error = new Error("Supplier not found");
+      error.code = "SUPPLIER_NOT_FOUND";
+      error.status = 404;
+      throw error;
+    }
+    throw e;
+  }
   const m = getMaterial(id);
   syncMaterialFarmSectionCatalog(m, cur);
   return m;

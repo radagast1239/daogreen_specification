@@ -2,9 +2,10 @@
  * Catalog supplier identity: materials.supplier_id is the link to suppliers.id.
  *
  * Unlinked materials store SQL NULL (never '').
- * Automap / write-time name resolution uses EXACT equality only:
- *   materials.supplier = suppliers.name
- * Trim, casefold and fuzzy matching are intentionally not used.
+ * Generic create/update never infer identity from a mutable name.
+ * Exact-name matching is only allowed in named conversion boundaries:
+ *   1. migration/backfill
+ *   2. Excel/import compatibility
  */
 
 export function normalizeSupplierId(value) {
@@ -12,6 +13,10 @@ export function normalizeSupplierId(value) {
   const id = String(value).trim();
   if (!id || id === "__unlinked__") return null;
   return id;
+}
+
+export function hasOwnSupplierId(payload) {
+  return !!payload && Object.prototype.hasOwnProperty.call(payload, "supplierId");
 }
 
 export function normalizeEmptySupplierIds(database) {
@@ -50,9 +55,52 @@ export function countMaterialsUsingSupplier(database, { id, name } = {}) {
   return Number(row?.c) || 0;
 }
 
-export function resolveMaterialSupplierLink(database, { supplierId, supplier } = {}) {
-  const id = normalizeSupplierId(supplierId);
-  if (id) {
+export function lookupExactSupplierByName(database, name) {
+  const text = name == null ? "" : String(name);
+  if (!text) return null;
+  const matches = database.prepare("SELECT id, name FROM suppliers WHERE name = ?").all(text);
+  if (matches.length === 1) return matches[0];
+  return null;
+}
+
+/**
+ * Named Excel/import boundary: exact name → supplierId.
+ * No trim/casefold/fuzzy. No auto-create.
+ */
+export function applyExactSupplierIdentityForImport(database, materials = []) {
+  return (materials || []).map((row) => {
+    if (hasOwnSupplierId(row) && normalizeSupplierId(row.supplierId)) {
+      const id = normalizeSupplierId(row.supplierId);
+      const card = database.prepare("SELECT id, name FROM suppliers WHERE id = ?").get(id);
+      if (!card) {
+        const error = new Error("Supplier not found");
+        error.code = "SUPPLIER_NOT_FOUND";
+        error.status = 404;
+        throw error;
+      }
+      return { ...row, supplierId: card.id, supplier: card.name };
+    }
+    const text = row?.supplier == null ? "" : String(row.supplier);
+    const card = lookupExactSupplierByName(database, text);
+    if (card) return { ...row, supplierId: card.id, supplier: card.name };
+    return { ...row, supplierId: null, supplier: text };
+  });
+}
+
+/**
+ * Generic material write resolver.
+ * Distinguishes supplierId property presence from the normalized value.
+ * Never exact-name auto-links.
+ */
+export function resolveMaterialSupplierLink(database, payload = {}) {
+  const textPresent = Object.prototype.hasOwnProperty.call(payload || {}, "supplier");
+  const text = textPresent ? String(payload.supplier ?? "") : "";
+
+  if (hasOwnSupplierId(payload)) {
+    const id = normalizeSupplierId(payload.supplierId);
+    if (!id) {
+      return { supplierId: null, supplier: text };
+    }
     const row = database.prepare("SELECT id, name FROM suppliers WHERE id = ?").get(id);
     if (!row) {
       const error = new Error("Supplier not found");
@@ -63,41 +111,22 @@ export function resolveMaterialSupplierLink(database, { supplierId, supplier } =
     return { supplierId: row.id, supplier: row.name };
   }
 
-  if (supplier == null) {
-    return { supplierId: null, supplier: "" };
-  }
-  const text = String(supplier);
-  if (!text.trim()) {
-    return { supplierId: null, supplier: "" };
-  }
-
-  const matches = database.prepare("SELECT id, name FROM suppliers WHERE name = ?").all(text);
-  if (matches.length > 1) {
-    const error = new Error("Ambiguous supplier name");
-    error.code = "SUPPLIER_NAME_AMBIGUOUS";
-    error.status = 409;
-    throw error;
-  }
-  if (matches.length === 1) {
-    return { supplierId: matches[0].id, supplier: matches[0].name };
-  }
-  return { supplierId: null, supplier: text };
+  return { supplierId: null, supplier: textPresent ? text : "" };
 }
 
 export function resolveMaterialSupplierFromPatch(database, current, patch = {}) {
-  if (Object.prototype.hasOwnProperty.call(patch, "supplierId")) {
-    return resolveMaterialSupplierLink(database, {
-      supplierId: patch.supplierId,
-      supplier: Object.prototype.hasOwnProperty.call(patch, "supplier") ? patch.supplier : current?.supplier,
-    });
+  const idPresent = hasOwnSupplierId(patch);
+  const textPresent = Object.prototype.hasOwnProperty.call(patch || {}, "supplier");
+  if (!idPresent && !textPresent) {
+    return {
+      supplierId: normalizeSupplierId(current?.supplierId),
+      supplier: current?.supplier || "",
+    };
   }
-  if (Object.prototype.hasOwnProperty.call(patch, "supplier")) {
-    return resolveMaterialSupplierLink(database, { supplier: patch.supplier });
+  if (idPresent) {
+    return resolveMaterialSupplierLink(database, patch);
   }
-  return {
-    supplierId: normalizeSupplierId(current?.supplierId),
-    supplier: current?.supplier || "",
-  };
+  return { supplierId: null, supplier: String(patch.supplier ?? "") };
 }
 
 export function syncLinkedMaterialSupplierText(database, supplierId, name) {
@@ -105,3 +134,10 @@ export function syncLinkedMaterialSupplierText(database, supplierId, name) {
   if (!id) return;
   database.prepare("UPDATE materials SET supplier = ? WHERE supplier_id = ?").run(name, id);
 }
+
+export function isSupplierForeignKeyError(error) {
+  return /FOREIGN KEY constraint failed/i.test(String(error?.message || error || ""));
+}
+
+export const MATERIALS_SUPPLIER_ID_FK =
+  "TEXT REFERENCES suppliers(id) ON DELETE RESTRICT";
