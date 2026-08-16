@@ -17,6 +17,8 @@ import ClientStatusActions from "./ClientStatusActions.jsx";
 import { patchMergedRow } from "../../lib/clientMergedPatch.js";
 import { DebouncedInput } from "./ClientDebouncedField.jsx";
 import { t, tStatus, tUnit } from "../../../shared/clientI18n.js";
+import ClientSupplierLine from "./ClientSupplierLine.jsx";
+import { resolveClientSupplierName } from "../../../shared/supplierClientDisplay.js";
 
 function mergedRowStatus(row) {
   if (row.statusSummary?.status) return row.statusSummary.status;
@@ -149,9 +151,9 @@ export default function ClientMergedItemCard({
               ) : null}
             </div>
           )}
-        {!compact && row.supplier && (
+        {!compact && resolveClientSupplierName(row) && (
           <div style={{ fontSize: 12.5, marginTop: 4 }}>
-            <b>{t(language, "client.itemCard.supplierLabel")}</b> {row.supplier}
+            <ClientSupplierLine item={row} language={language} labeled />
           </div>
         )}
         {sourcesLine && (

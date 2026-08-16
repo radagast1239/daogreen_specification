@@ -46,17 +46,21 @@ import {
   normalizeMarketScope,
 } from "../../../shared/marketScope.js";
 import { assertMaterialCanonicalCatalogCompatible } from "../services/canonicalMaterialCatalog.js";
+import {
+  resolveMaterialSupplierFromPatch,
+  resolveMaterialSupplierLink,
+} from "../services/supplierMaterialIdentity.js";
 
 const INSERT_MAT = db.prepare(`
   INSERT INTO materials (
     id, name, catalog_scope, unit, base_price, default_qty, module, category, subcategory, farm_section_id, item_type,
-    supplier, link, link_alt, photo_url, vat_rate, vat_included,
+    supplier, supplier_id, link, link_alt, photo_url, vat_rate, vat_included,
     client_note, tech_note, internal_note, status,
     needs_approval, is_consumable, is_spare_part, client_visible_default, responsible,
     cooling_kw, cooling_btu, exhaust_m3, tags, alternative_material_id, min_order_qty, order_step, default_item_role, pipe_cuts, breaker_specs, flow_specs, split_specs, modules_json, farm_sections_json, client_section, client_subsection, updated_at
   ) VALUES (
     @id, @name, @catalog_scope, @unit, @base_price, @default_qty, @module, @category, @subcategory, @farm_section_id, @item_type,
-    @supplier, @link, @link_alt, @photo_url, @vat_rate, @vat_included,
+    @supplier, @supplier_id, @link, @link_alt, @photo_url, @vat_rate, @vat_included,
     @client_note, @tech_note, @internal_note, @status,
     @needs_approval, @is_consumable, @is_spare_part, @client_visible_default, @responsible,
     @cooling_kw, @cooling_btu, @exhaust_m3, @tags, @alternative_material_id, @min_order_qty, @order_step, @default_item_role, @pipe_cuts, @breaker_specs, @flow_specs, @split_specs, @modules_json, @farm_sections_json, @client_section, @client_subsection, datetime('now')
@@ -67,7 +71,7 @@ const UPDATE_MAT = db.prepare(`
   UPDATE materials SET
     name=@name, catalog_scope=@catalog_scope, unit=@unit, base_price=@base_price, default_qty=@default_qty,
     module=@module, category=@category, subcategory=@subcategory, farm_section_id=@farm_section_id, item_type=@item_type,
-    supplier=@supplier, link=@link, link_alt=@link_alt, photo_url=@photo_url,
+    supplier=@supplier, supplier_id=@supplier_id, link=@link, link_alt=@link_alt, photo_url=@photo_url,
     vat_rate=@vat_rate, vat_included=@vat_included,
     client_note=@client_note, tech_note=@tech_note, internal_note=@internal_note,
     status=@status, needs_approval=@needs_approval, is_consumable=@is_consumable,
@@ -119,6 +123,7 @@ function matToParams(m, id) {
     farm_section_id: primaryMaterialFarmSection({ farmSections, farmSectionId: m.farmSectionId }) || "",
     item_type: m.itemType || "material",
     supplier: m.supplier || "",
+    supplier_id: m.supplierId || null,
     link,
     link_alt: m.linkAlt || "",
     photo_url: m.imageUrl || m.photoUrl || "",
@@ -234,7 +239,11 @@ export function getMaterial(id) {
 
 export function createMaterial(data) {
   const catalogScope = materialCatalogScopeWrite(data);
-  const p = matToParams({ ...data, catalogScope });
+  const supplierLink = resolveMaterialSupplierLink(db, {
+    supplierId: data?.supplierId,
+    supplier: data?.supplier,
+  });
+  const p = matToParams({ ...data, catalogScope, ...supplierLink });
   assertMaterialCanonicalCatalogCompatible(rowToMaterial(p));
   INSERT_MAT.run(p);
   const m = getMaterial(p.id);
@@ -247,10 +256,12 @@ export function updateMaterial(id, patch, { changedBy = "admin" } = {}) {
   if (!cur) return null;
   const catalogScopePatch = materialCatalogScopeWrite(patch, { missing: undefined });
   
+  const supplierLink = resolveMaterialSupplierFromPatch(db, cur, patch);
   const merged = {
     ...cur,
     ...patch,
     id,
+    ...supplierLink,
     ...(catalogScopePatch !== undefined ? { catalogScope: catalogScopePatch } : {}),
   };
   assertMaterialCanonicalCatalogCompatible(merged);

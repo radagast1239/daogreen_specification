@@ -19,6 +19,7 @@ import {
 import { buildClientImageManifest } from "../../../shared/clientImageManifest.js";
 import { buildFarmPowerSnapshot } from "../../../shared/farmPower.js";
 import { stripClientTechnicalFields } from "../../../shared/clientPurchaseRows.js";
+import { freezePublishedSupplierFields, stripClientSupplierLeaks } from "../../../shared/supplierClientDisplay.js";
 import { normalizePurchaseStatus, getPurchaseStatusLabel } from "../../../shared/purchaseStatusRules.js";
 import { applyPublishedProjectMeta } from "../../../shared/publishedClientMeta.js";
 import { leanStellageCounts } from "../../../shared/profilePipeCuts.js";
@@ -187,7 +188,7 @@ export function loadPublishedSnapshotItems(project) {
 }
 
 export function prepareSnapshotItemForClient(item) {
-  const base = stripClientTechnicalFields({ ...item });
+  const base = stripClientSupplierLeaks(stripClientTechnicalFields({ ...item }));
   const status = normalizePurchaseStatus(base);
   // Prefer frozen display* from publish (EN or RU). Never re-resolve live catalog.
   const name = base.displayName || base.name;
@@ -646,12 +647,17 @@ export function prepareReleaseSnapshotPayload(project, extras = {}) {
       ? db.prepare("SELECT * FROM materials WHERE id = ?").get(materialId)
       : null;
     const material = matRow ? rowToMaterial(matRow) : null;
-    return freezeItemDisplayFields(item, {
+    const supplierId = material?.supplierId || null;
+    const supplier = supplierId
+      ? db.prepare("SELECT id, name, site FROM suppliers WHERE id = ?").get(supplierId)
+      : null;
+    const frozenDisplay = freezeItemDisplayFields(item, {
       language,
       translation,
       material,
       sourceHashFn: sha256Utf8,
     });
+    return freezePublishedSupplierFields(frozenDisplay, { material, supplier });
   });
   return buildReleaseSnapshotPayload(project, items, {
     schema: RELEASE_SCHEMA_V4,

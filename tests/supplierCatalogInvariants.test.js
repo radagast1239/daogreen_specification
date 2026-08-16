@@ -205,7 +205,7 @@ describe('foreign default supplier characterization: plain "Local supplier" stri
     expect(reconcileItemCatalogFields(project.items[0], material).supplier).toBe(LOCAL);
   });
 
-  it("counts materials by supplier name the same way GET /api/suppliers does", () => {
+  it("keeps unmatched free-text supplier on the material row", () => {
     const counts = db
       .prepare("SELECT supplier, COUNT(*) as c FROM materials WHERE supplier != '' GROUP BY supplier")
       .all();

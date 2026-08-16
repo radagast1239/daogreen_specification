@@ -48,6 +48,13 @@ import {
 import XLSX from "xlsx";
 import { sendCanonicalMaterialCatalogError } from "../services/canonicalMaterialCatalog.js";
 
+function sendSupplierIdentityError(res, e) {
+  if (e?.code === "SUPPLIER_NOT_FOUND" || e?.code === "SUPPLIER_NAME_AMBIGUOUS") {
+    return res.status(e.status || 409).json({ error: e.message, code: e.code });
+  }
+  return false;
+}
+
 function sendMaterialCatalogError(res, e) {
   if (e instanceof MaterialCatalogError) {
     return res.status(e.status || 409).json({
@@ -218,6 +225,7 @@ router.post("/", (req, res) => {
     res.status(201).json(createMaterial(req.body));
   } catch (e) {
     if (sendCanonicalMaterialCatalogError(res, e)) return;
+    if (sendSupplierIdentityError(res, e)) return;
     res.status(400).json({ error: e.message, code: e.code });
   }
 });
@@ -229,6 +237,7 @@ router.patch("/:id", (req, res, next) => {
     res.json(m);
   } catch (e) {
     if (sendCanonicalMaterialCatalogError(res, e)) return;
+    if (sendSupplierIdentityError(res, e)) return;
     if (e.code?.startsWith("MATERIAL_CATALOG_SCOPE_")) {
       return res.status(400).json({ error: e.message, code: e.code });
     }

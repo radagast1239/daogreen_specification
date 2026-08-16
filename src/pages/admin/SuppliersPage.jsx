@@ -4,6 +4,7 @@ import { api } from "../../lib/api.js";
 import { PageHeader } from "../../components/Layout.jsx";
 import { useToast } from "../../components/Toast.jsx";
 import { Modal } from "../../components/ui.jsx";
+import { normalizeSafeExternalUrl } from "../../../shared/safeExternalUrl.js";
 
 const blank = { name: "", phone: "", site: "", note: "" };
 
@@ -37,8 +38,16 @@ export default function SuppliersPage() {
 
   const remove = async (id) => {
     if (!(await confirm({ title: "Удалить поставщика?" }))) return;
-    await api.deleteSupplier(id);
-    await reload();
+    try {
+      await api.deleteSupplier(id);
+      await reload();
+    } catch (e) {
+      if (e.code === "SUPPLIER_IN_USE") {
+        error(`Нельзя удалить: поставщик используется в ${e.materialCount} материалах`);
+        return;
+      }
+      error(e.message || "Не удалось удалить");
+    }
   };
 
   return (
@@ -75,9 +84,9 @@ export default function SuppliersPage() {
                   {s.materialCount} позиций
                   {s.phone ? ` · ${s.phone}` : ""}
                 </div>
-                {s.site && (
-                  <a href={s.site} target="_blank" rel="noreferrer" style={{ fontSize: 12 }}>
-                    {s.site}
+                {normalizeSafeExternalUrl(s.site) && (
+                  <a href={normalizeSafeExternalUrl(s.site)} target="_blank" rel="noreferrer" style={{ fontSize: 12 }}>
+                    Открыть сайт ↗
                   </a>
                 )}
               </div>

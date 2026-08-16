@@ -17,6 +17,8 @@ import { clientPhotoSrc } from "../../lib/photoHelpers.js";
 import ClientStatusActions from "./ClientStatusActions.jsx";
 import { DebouncedInput } from "./ClientDebouncedField.jsx";
 import { t, tStatus, tUnit } from "../../../shared/clientI18n.js";
+import ClientSupplierLine from "./ClientSupplierLine.jsx";
+import { resolveClientSupplierName } from "../../../shared/supplierClientDisplay.js";
 
 export default function ClientItemCard({
   it,
@@ -103,9 +105,9 @@ export default function ClientItemCard({
               )}
             </div>
           )}
-        {!compact && it.supplier && (
+        {!compact && resolveClientSupplierName(it) && (
           <div style={{ fontSize: 12.5, marginTop: 4 }}>
-            <b>{t(language, "client.itemCard.supplierLabel")}</b> {it.supplier}
+            <ClientSupplierLine item={it} language={language} labeled />
           </div>
         )}
         {!compact && it.clientNote && (

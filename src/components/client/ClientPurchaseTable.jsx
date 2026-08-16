@@ -16,6 +16,7 @@ import { Chip } from "../ui.jsx";
 import ClientStatusActions from "./ClientStatusActions.jsx";
 import { patchMergedRow } from "../../lib/clientMergedPatch.js";
 import { t, tStatus, tUnit } from "../../../shared/clientI18n.js";
+import ClientSupplierLine from "./ClientSupplierLine.jsx";
 
 const PRICE_TBD = CLIENT_PRICE_TBD;
 const PRICE_MISSING = CLIENT_PRICE_MISSING;
@@ -116,7 +117,7 @@ function MergedTableRow({ row, currency, patch, patchBulk, bought, onProposeRepl
       </td>
       {!compact && (
         <td data-label={t(language, "client.purchaseTable.supplier")} className="client-purchase-table__supplier">
-          {row.supplier || "—"}
+          <ClientSupplierLine item={row} language={language} empty="—" />
         </td>
       )}
       <td data-label={t(language, "client.purchaseTable.actions")} className="client-purchase-table__actions">
@@ -194,7 +195,7 @@ function ItemTableRow({ it, currency, patch, bought, onProposeReplacement, compa
       </td>
       {!compact && (
         <td data-label={t(language, "client.purchaseTable.supplier")} className="client-purchase-table__supplier">
-          {it.supplier || "—"}
+          <ClientSupplierLine item={it} language={language} empty="—" />
         </td>
       )}
       <td data-label={t(language, "client.purchaseTable.actions")} className="client-purchase-table__actions">

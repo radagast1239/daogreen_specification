@@ -99,7 +99,10 @@ export function MaterialsQualityPanel({ materials, modules, suppliers = [], onEd
 
   const applyBulkAction = async () => {
     if (!bulkAction || selectedIds.size === 0) return;
-    const msg = formatBulkActionConfirmation(bulkAction, bulkValue, bulkSubValue, selectedIds.size);
+    const confirmValue = bulkAction === "supplier"
+      ? (suppliers.find((s) => s.id === bulkValue)?.name || (bulkValue ? bulkValue : ""))
+      : bulkValue;
+    const msg = formatBulkActionConfirmation(bulkAction, confirmValue, bulkSubValue, selectedIds.size);
     if (!(await confirm({ title: "Применить массовое действие?", message: msg }))) return;
 
     setIsApplying(true);
@@ -109,7 +112,12 @@ export function MaterialsQualityPanel({ materials, modules, suppliers = [], onEd
 
     for (const id of selectedIds) {
       const material = materials.find((m) => m.id === id);
-      const payload = resolveBulkPatchPayload(bulkAction, bulkValue, bulkSubValue, material);
+      const payload = bulkAction === "supplier"
+        ? {
+            supplierId: bulkValue || null,
+            supplier: suppliers.find((s) => s.id === bulkValue)?.name || "",
+          }
+        : resolveBulkPatchPayload(bulkAction, bulkValue, bulkSubValue, material);
       try {
         await onPatchMaterial(id, payload, true); // true to skip individual success toasts if supported
         successCount++;
@@ -264,7 +272,7 @@ export function MaterialsQualityPanel({ materials, modules, suppliers = [], onEd
               >
                 <option value="">Без поставщика</option>
                 {suppliers.map((supplier) => (
-                  <option key={supplier.id} value={supplier.name}>{supplier.name}</option>
+                  <option key={supplier.id} value={supplier.id}>{supplier.name}</option>
                 ))}
               </select>
             )}

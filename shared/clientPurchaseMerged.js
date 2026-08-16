@@ -130,6 +130,8 @@ export function buildClientPurchaseMergedRows(items, options = {}) {
         clientSection: it.clientSection,
         clientSubsection: it.clientSubsection,
         supplier: it.supplier,
+        supplierName: it.supplierName,
+        supplierSite: it.supplierSite,
         link: it.link,
         imageUrl: it.imageUrl || it.photoUrl,
         clientNote: it.clientNote,

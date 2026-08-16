@@ -1,6 +1,11 @@
 import { Router } from "express";
 import { db } from "../db.js";
 import { uid } from "../services/buildItems.js";
+import {
+  countMaterialsUsingSupplier,
+  syncLinkedMaterialSupplierText,
+} from "../services/supplierMaterialIdentity.js";
+import { normalizeSafeExternalUrl } from "../../../shared/safeExternalUrl.js";
 
 const router = Router();
 
@@ -15,6 +20,19 @@ function rowToSupplier(row) {
   };
 }
 
+function normalizeSupplierSite(site) {
+  const trimmed = String(site || "").trim();
+  if (!trimmed) return "";
+  const safe = normalizeSafeExternalUrl(trimmed);
+  if (!safe) {
+    const error = new Error("Unsafe supplier site URL");
+    error.code = "SUPPLIER_SITE_UNSAFE";
+    error.status = 400;
+    throw error;
+  }
+  return safe;
+}
+
 const LIST = db.prepare("SELECT * FROM suppliers ORDER BY name");
 const GET = db.prepare("SELECT * FROM suppliers WHERE id = ?");
 const INSERT = db.prepare(`
@@ -26,12 +44,10 @@ const UPDATE = db.prepare(`
 const DELETE = db.prepare("DELETE FROM suppliers WHERE id = ?");
 
 router.get("/", (_req, res) => {
-  const mats = db.prepare("SELECT supplier, COUNT(*) as c FROM materials WHERE supplier != '' GROUP BY supplier").all();
-  const countMap = new Map(mats.map((r) => [r.supplier, r.c]));
   res.json(
     LIST.all().map((r) => ({
       ...rowToSupplier(r),
-      materialCount: countMap.get(r.name) || 0,
+      materialCount: countMaterialsUsingSupplier(db, { id: r.id, name: r.name }),
     }))
   );
 });
@@ -39,13 +55,19 @@ router.get("/", (_req, res) => {
 router.post("/", (req, res) => {
   const name = String(req.body.name || "").trim();
   if (!name) return res.status(400).json({ error: "name required" });
+  let site;
+  try {
+    site = normalizeSupplierSite(req.body.site);
+  } catch (e) {
+    return res.status(400).json({ error: e.message, code: e.code });
+  }
   const id = uid("sup");
   try {
     INSERT.run({
       id,
       name,
       phone: req.body.phone || "",
-      site: req.body.site || "",
+      site,
       note: req.body.note || "",
     });
   } catch (e) {
@@ -59,14 +81,29 @@ router.patch("/:id", (req, res) => {
   const cur = rowToSupplier(GET.get(req.params.id));
   if (!cur) return res.status(404).json({ error: "Not found" });
   const merged = { ...cur, ...req.body, id: cur.id };
+  const nextName = String(merged.name || "").trim() || cur.name;
+  let site;
   try {
-    UPDATE.run({
-      id: cur.id,
-      name: String(merged.name || "").trim() || cur.name,
-      phone: merged.phone || "",
-      site: merged.site || "",
-      note: merged.note || "",
+    site = Object.prototype.hasOwnProperty.call(req.body || {}, "site")
+      ? normalizeSupplierSite(req.body.site)
+      : cur.site;
+  } catch (e) {
+    return res.status(400).json({ error: e.message, code: e.code });
+  }
+  try {
+    const run = db.transaction(() => {
+      UPDATE.run({
+        id: cur.id,
+        name: nextName,
+        phone: merged.phone || "",
+        site,
+        note: merged.note || "",
+      });
+      if (nextName !== cur.name) {
+        syncLinkedMaterialSupplierText(db, cur.id, nextName);
+      }
     });
+    run();
   } catch (e) {
     if (String(e.message).includes("UNIQUE")) return res.status(400).json({ error: "Имя занято" });
     throw e;
@@ -75,7 +112,16 @@ router.patch("/:id", (req, res) => {
 });
 
 router.delete("/:id", (req, res) => {
-  DELETE.run(req.params.id);
+  const cur = GET.get(req.params.id);
+  if (!cur) return res.status(404).json({ error: "Not found" });
+  const materialCount = countMaterialsUsingSupplier(db, { id: cur.id, name: cur.name });
+  if (materialCount > 0) {
+    return res.status(409).json({
+      code: "SUPPLIER_IN_USE",
+      materialCount,
+    });
+  }
+  DELETE.run(cur.id);
   res.status(204).end();
 });
 

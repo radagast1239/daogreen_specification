@@ -32,6 +32,8 @@ export const CLIENT_ITEM_TECH_FIELDS = [
   "sourceRackKey",
   "source_rack_key",
   "sourceFrameDrawingId",
+  "supplierId",
+  "supplier_id",
 ];
 
 function hasNftChannelNote(text) {

@@ -22,6 +22,7 @@ import { safePdfText, safePdfPhotoCell } from "./pdfSafeValue.js";
 import { formatMoneyForPdf, normalizeProjectCurrency } from "../../shared/projectCurrency.js";
 import { t, tSection, tStatus, tUnit } from "../../shared/clientI18n.js";
 import { projectClientLanguage } from "../../shared/projectClientLanguage.js";
+import { resolveClientSupplierName } from "../../shared/supplierClientDisplay.js";
 
 const pt = (project, key, params) => t(projectClientLanguage(project), key, params);
 
@@ -206,7 +207,7 @@ function rowPurchaseMeta(row) {
   const src = row.sourceItems?.[0] || row;
   return {
     name: row.name || src.name || "—",
-    supplier: (row.supplier || src.supplier || "").trim(),
+    supplier: resolveClientSupplierName(row) || resolveClientSupplierName(src),
     purchasePriority: (
       src.purchasePriority ||
       src.purchase_priority ||

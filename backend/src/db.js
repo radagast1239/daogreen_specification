@@ -13,6 +13,7 @@ import { runSqlMigrations } from "./migrations/runner.js";
 import { resolveProjectPlanFields } from "./plannerPlanState.js";
 import { normalizeProjectCurrency } from "../../shared/projectCurrency.js";
 import { normalizeMarketScope } from "../../shared/marketScope.js";
+import { backfillExactSupplierIds } from "./services/supplierMaterialIdentity.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const dbPath = process.env.DATABASE_PATH || path.join(__dirname, "../data/daogreen.db");
@@ -93,6 +94,7 @@ export function initDb() {
       subcategory TEXT DEFAULT '',
       item_type TEXT NOT NULL DEFAULT 'material',
       supplier TEXT DEFAULT '',
+      supplier_id TEXT,
       link TEXT DEFAULT '',
       link_alt TEXT DEFAULT '',
       photo_url TEXT DEFAULT '',
@@ -217,6 +219,13 @@ function migrateDb() {
       note TEXT DEFAULT '',
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
+  `);
+  addCol("materials", "supplier_id", "TEXT");
+  backfillExactSupplierIds(db);
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_materials_supplier_id ON materials(supplier_id);
+  `);
+  db.exec(`
 
     CREATE TABLE IF NOT EXISTS client_profiles (
       client_key TEXT PRIMARY KEY,
@@ -462,6 +471,7 @@ export function rowToMaterial(row) {
     farmSectionId: row.farm_section_id || "",
     farmSections: resolveMaterialFarmSections(row),
     itemType: row.item_type,
+    supplierId: row.supplier_id || null,
     supplier: resolveEffectiveSupplier(
       { materialId: row.material_id, supplier: row.supplier },
       row.material_id && row.material_exists ? { supplier: row.material_supplier || "" } : null,

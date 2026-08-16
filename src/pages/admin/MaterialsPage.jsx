@@ -69,6 +69,7 @@ import {
   toMaterialEditDraft,
 } from "../../lib/materialCatalogScope.js";
 import { MARKET_SCOPE_DOMESTIC, MARKET_SCOPE_FOREIGN } from "../../../shared/marketScope.js";
+import { formatAdminSupplierClientPreview } from "../../../shared/supplierClientDisplay.js";
 const blank = {
   name: "",
   catalogScope: MARKET_SCOPE_DOMESTIC,
@@ -85,6 +86,7 @@ const blank = {
   farmSections: [],
   itemType: "material",
   supplier: "",
+  supplierId: null,
   responsible: "general",
   link: "",
   linkAlt: "",
@@ -231,14 +233,22 @@ export default function MaterialsPage() {
 
   const applyCatalogBulk = async () => {
     if (!bulkAction || selectedIds.size === 0) return;
-    const msg = formatBulkActionConfirmation(bulkAction, bulkValue, bulkSubValue, selectedIds.size);
+    const confirmValue = bulkAction === "supplier"
+      ? (suppliers.find((s) => s.id === bulkValue)?.name || (bulkValue ? bulkValue : ""))
+      : bulkValue;
+    const msg = formatBulkActionConfirmation(bulkAction, confirmValue, bulkSubValue, selectedIds.size);
     if (!(await confirm({ title: "Применить массовое действие?", message: msg }))) return;
     setBulkApplying(true);
     let ok = 0;
     const succeeded = new Set();
     for (const id of selectedIds) {
       const material = state.materials.find((m) => m.id === id);
-      const payload = resolveBulkPatchPayload(bulkAction, bulkValue, bulkSubValue, material);
+      const payload = bulkAction === "supplier"
+        ? {
+            supplierId: bulkValue || null,
+            supplier: suppliers.find((s) => s.id === bulkValue)?.name || "",
+          }
+        : resolveBulkPatchPayload(bulkAction, bulkValue, bulkSubValue, material);
       try {
         await actions.materialUpdate(id, payload);
         ok += 1;
@@ -579,7 +589,7 @@ export default function MaterialsPage() {
               <select value={bulkValue} onChange={(e) => setBulkValue(e.target.value)} disabled={bulkApplying}>
                 <option value="">Без поставщика</option>
                 {suppliers.map((s) => (
-                  <option key={s.id} value={s.name}>
+                  <option key={s.id} value={s.id}>
                     {s.name}
                   </option>
                 ))}
@@ -863,17 +873,37 @@ export default function MaterialsPage() {
                   </div>
                   <div className="field">
                     <label>Поставщик</label>
-                    <select value={editing.supplier || ""} onChange={(e) => setEditing({ ...editing, supplier: e.target.value })}>
+                    <select
+                      value={editing.supplierId || (editing.supplier ? "__unlinked__" : "")}
+                      onChange={(e) => {
+                        const value = e.target.value;
+                        if (!value) {
+                          setEditing({ ...editing, supplierId: null, supplier: "" });
+                          return;
+                        }
+                        if (value === "__unlinked__") return;
+                        const card = suppliers.find((s) => s.id === value);
+                        setEditing({ ...editing, supplierId: value, supplier: card?.name || "" });
+                      }}
+                    >
                       <option value="">— не выбран —</option>
-                      {/* Plain supplier strings (e.g. the foreign default) are not
-                          suppliers-table rows, so keep the stored value selectable. */}
-                      {editing.supplier && !suppliers.some((s) => s.name === editing.supplier) && (
-                        <option value={editing.supplier}>{editing.supplier}</option>
+                      {editing.supplier && !editing.supplierId && (
+                        <option value="__unlinked__">{editing.supplier} (без карточки)</option>
                       )}
                       {suppliers.map((s) => (
-                        <option key={s.id} value={s.name}>{s.name}</option>
+                        <option key={s.id} value={s.id}>{s.name}</option>
                       ))}
                     </select>
+                    <p className="muted material-edit-hint">
+                      Клиент увидит:{" "}
+                      <strong>
+                        {formatAdminSupplierClientPreview({
+                          name: suppliers.find((s) => s.id === editing.supplierId)?.name || editing.supplier,
+                          site: suppliers.find((s) => s.id === editing.supplierId)?.site,
+                          linked: !!editing.supplierId,
+                        }).text}
+                      </strong>
+                    </p>
                     <p className="muted material-edit-hint">
                       <Link to="/suppliers">Создать поставщика</Link>
                     </p>

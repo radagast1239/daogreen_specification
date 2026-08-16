@@ -11,6 +11,7 @@ import {
 import { calculatePurchaseSummary, isPurchasePoolItem } from "./moneyCalc.js";
 import { actualPurchaseTotal } from "./publishedPurchaseTotals.js";
 import { lineVisibleToClient, lineContributesToSum } from "./itemTypes.js";
+import { resolveClientSupplierName } from "./supplierClientDisplay.js";
 
 function pool(items) {
   // Attention chips historically used contribute+visible; money/progress use purchase pool.
@@ -84,7 +85,7 @@ export function buildAdminPurchaseProgress(items) {
 export function supplierPurchaseProgress(items) {
   const map = new Map();
   for (const it of (items || []).filter((i) => isPurchasePoolItem(i))) {
-    const supplier = (it.supplier || "").trim() || "— без поставщика —";
+    const supplier = resolveClientSupplierName(it) || "— без поставщика —";
     if (!map.has(supplier)) {
       map.set(supplier, {
         supplier,

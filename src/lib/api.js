@@ -139,6 +139,7 @@ async function request(path, { method = "GET", body, admin = true, token } = {})
       if (payload?.currentRevision != null) err.currentRevision = payload.currentRevision;
       if (data.problems) err.problems = data.problems;
       if (payload?.references || data.references) err.references = payload?.references || data.references;
+      if (payload?.materialCount != null) err.materialCount = payload.materialCount;
       throw err;
     }
     if (Array.isArray(data)) {

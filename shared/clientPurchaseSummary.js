@@ -18,6 +18,7 @@ import {
 } from "./purchaseStatusRules.js";
 import { isFrameBomLine, FRAME_BOM_ADMIN_SOURCE_LABEL, countDedupedFrameBomItems } from "./frameBomProjectItems.js";
 import { resolveClientSection, getClientSectionLabelMap } from "./clientSections.js";
+import { resolveClientSupplierName } from "./supplierClientDisplay.js";
 import { buildClientPurchaseMergedRows } from "./clientPurchaseMerged.js";
 
 function purchasablePool(items) {
@@ -140,7 +141,7 @@ export function buildClientDeliveryPreviewRows(items, materials = [], options = 
       price: row.price,
       priceLabel: formatClientLineTotal(row) === "" ? "Без цены" : row.price,
       total: formatClientLineTotal(row),
-      supplier: (row.supplier || "").trim() || "—",
+      supplier: resolveClientSupplierName(row) || "—",
       status: row.status,
       statusLabel: row.statusLabel || row.statusSummary?.statusLabel || "—",
       sourceLabel: resolveClientDeliverySourceLabel(rep),
