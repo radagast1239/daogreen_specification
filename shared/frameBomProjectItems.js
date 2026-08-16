@@ -504,11 +504,41 @@ function mergePreservedEntry(map, key, item) {
     approved: item.approved,
     clientSection: item.clientSection,
     clientSubsection: item.clientSubsection,
+    // Поля оператора без источника в каталоге: materialSnapshotForFrameBom их не
+    // отдаёт, поэтому при перестроении строки восстановить их неоткуда — без
+    // сохранения они молча обнуляются. Применяются только к ТОЙ ЖЕ строке
+    // (совпадение по bomKey), см. applyPreservedOperatorFields.
+    internalNote: item.internalNote,
+    deliveryDays: item.deliveryDays,
+    purchasePriority: item.purchasePriority,
     rank: frameBomLineRank(item),
   };
   const prev = map.get(key);
   if (!prev || next.rank >= prev.rank) {
     map.set(key, next);
+  }
+}
+
+/**
+ * Восстановить поля оператора на ПЕРЕСТРОЕННОЙ существующей строке BOM.
+ *
+ * Только exact-совпадение по bomKey: это та же логическая строка (её PK тоже
+ * переносится). Fallback по materialId сюда не передаётся — иначе новая строка
+ * унаследовала бы заметку/срок/приоритет чужой строки с тем же материалом.
+ *
+ * @param {object} item перестроенная строка
+ * @param {object|null} exactPreserved снимок той же строки до перестроения
+ */
+function applyPreservedOperatorFields(item, exactPreserved) {
+  if (!exactPreserved) return;
+  if (String(exactPreserved.internalNote || "").trim()) {
+    item.internalNote = exactPreserved.internalNote;
+  }
+  if (Number(exactPreserved.deliveryDays) > 0) {
+    item.deliveryDays = exactPreserved.deliveryDays;
+  }
+  if (String(exactPreserved.purchasePriority || "").trim()) {
+    item.purchasePriority = exactPreserved.purchasePriority;
   }
 }
 
@@ -1006,6 +1036,7 @@ export function mergeFrameBomIntoProjectItems(existingItems, purchaseDraft, opti
       }
       if (preserved.clientSection) item.clientSection = preserved.clientSection;
       if (preserved.clientSubsection) item.clientSubsection = preserved.clientSubsection;
+      applyPreservedOperatorFields(item, exactPreserved);
     }
     added.push(item);
     sortOrder += 1;
@@ -1046,6 +1077,7 @@ export function mergeFrameBomIntoProjectItems(existingItems, purchaseDraft, opti
     }
     if (preserved.clientSection) item.clientSection = preserved.clientSection;
     if (preserved.clientSubsection) item.clientSubsection = preserved.clientSubsection;
+    applyPreservedOperatorFields(item, exactPreserved);
   }
   const keptFinal = kept.filter((it) => !removedIds.has(String(it.id || "")));
 

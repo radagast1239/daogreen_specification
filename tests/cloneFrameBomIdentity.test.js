@@ -279,7 +279,9 @@ describe("cloned project Frame BOM identity", () => {
     expect(idsA).toEqual(sourceIdsBefore);
     expect(idsA.some((id) => idsB.includes(id) || idsC.includes(id))).toBe(false);
     expect(idsB.some((id) => idsC.includes(id))).toBe(false);
-    expect(loadProject(SOURCE_ID).revision).toBe(sourceRevisionBefore + 3);
+    // RELEASE C / F-03: only the first of the three identical refreshes changes
+    // rows; the other two are true no-ops and no longer consume a revision.
+    expect(loadProject(SOURCE_ID).revision).toBe(sourceRevisionBefore + 1);
 
     const stableHash = itemHash(cloneB.id);
     const revisionBeforeRepeats = loadProject(cloneB.id).revision;
@@ -287,7 +289,9 @@ describe("cloned project Frame BOM identity", () => {
       refresh(cloneB.id, { purchaseDraft: draft });
       expect(itemHash(cloneB.id)).toBe(stableHash);
     }
-    expect(loadProject(cloneB.id).revision).toBe(revisionBeforeRepeats + 50);
+    // 50 identical refreshes leave the items byte-stable, so they must leave the
+    // revision stable too — this is exactly the churn F-03 removes.
+    expect(loadProject(cloneB.id).revision).toBe(revisionBeforeRepeats);
   });
 
   it("keeps identity stable for 1→50→20→1 and isolates delete/recreate to the clone", () => {

@@ -6,7 +6,7 @@
  * the PDF file on disk may diverge from DB metadata until a retry — this phase
  * only updates optional drawing metadata (title/visibility) inside the txn.
  */
-import { db, loadProject } from "../db.js";
+import { db, loadProject, loadProjectItems } from "../db.js";
 import { listMaterials } from "../routes/materials.js";
 import { logProjectEvent } from "./activityLog.js";
 import {
@@ -137,6 +137,22 @@ function applyDrawingMetaWithin(drawingId, projectId, drawingMeta) {
   return true;
 }
 
+/**
+ * Отпечаток бизнес-состояния позиций проекта в том виде, в каком его отдаёт API.
+ *
+ * Сравнивать по счётчикам плана нельзя: у доказанного true no-op summary был
+ * removed:0 / added:1 / upsert:0, то есть счётчики описывают шаги плана, а не
+ * фактический результат записи. Служебный sort_order в DTO не входит, поэтому
+ * его перенумерация при перезаписи не считается изменением — ни один потребитель
+ * API её не видит.
+ */
+function projectItemsFingerprint(projectId) {
+  const items = loadProjectItems(projectId)
+    .slice()
+    .sort((a, b) => String(a.id).localeCompare(String(b.id)));
+  return JSON.stringify(items);
+}
+
 function bumpProjectRevisionOptimistic(projectId, expectedRevision) {
   const result = db
     .prepare(
@@ -259,6 +275,12 @@ export function refreshFrameBomProject(projectId, body = {}, deps) {
       );
     }
 
+    // Пишем внутрь SAVEPOINT: если запись не изменила бизнес-состояние, откат
+    // снимает и перезапись позиций, и touchProject внутри saveItemsWithin —
+    // проект остаётся ровно таким, каким был, без churn revision/updated_at.
+    const itemsBefore = projectItemsFingerprint(projectId);
+    db.exec("SAVEPOINT frame_bom_refresh");
+
     deps.saveItemsWithin(projectId, plan.cleanedItems);
 
     if (process.env.NODE_ENV === "test" && body.__testThrowAfterItems) {
@@ -274,6 +296,18 @@ export function refreshFrameBomProject(projectId, body = {}, deps) {
       throw new Error("artificial drawing-meta failure");
     }
 
+    const itemsChanged = projectItemsFingerprint(projectId) !== itemsBefore;
+
+    if (!itemsChanged && !drawingMetaUpdated) {
+      // TRUE no-op: ничего не изменилось — revision не двигаем и событие не пишем,
+      // иначе каждый повторный refresh обесценивает basis всех открытых вкладок.
+      db.exec("ROLLBACK TO frame_bom_refresh");
+      db.exec("RELEASE frame_bom_refresh");
+      return { revision: Number(row.revision), drawingMetaUpdated: false, noop: true };
+    }
+
+    db.exec("RELEASE frame_bom_refresh");
+
     const revision = bumpProjectRevisionOptimistic(projectId, expectedRevision);
 
     logProjectEvent({
@@ -283,7 +317,7 @@ export function refreshFrameBomProject(projectId, body = {}, deps) {
       clientVisible: false,
     });
 
-    return { revision, drawingMetaUpdated };
+    return { revision, drawingMetaUpdated, noop: false };
   });
 
   const txnResult = run();
@@ -294,6 +328,9 @@ export function refreshFrameBomProject(projectId, body = {}, deps) {
     summary: {
       title: "BOM каркаса обновлён.",
       mode,
+      // Счётчики ниже описывают шаги плана. noop говорит, изменилось ли
+      // фактически персистентное состояние проекта.
+      noop: txnResult.noop === true,
       removedCount: plan.removeItemIds.length,
       addedCount: plan.debug?.addedCount ?? 0,
       upsertCount: plan.upsertItems?.length ?? 0,

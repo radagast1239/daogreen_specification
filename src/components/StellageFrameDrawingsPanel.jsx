@@ -78,7 +78,17 @@ export default function StellageFrameDrawingsPanel({ project, returnPath }) {
         drawingContext: context,
         materials: catalog,
         confirm,
-        refreshFrameBom: (projectId, body) => api.refreshFrameBom(projectId, body),
+        // Обновление BOM — такой же писатель проекта, как обычное сохранение,
+        // поэтому идёт через ту же очередь ревизий: она отдаёт авторитетный
+        // expectedRevision этой сессии и записывает обратно полученный revision.
+        // Без этого следующая запись той же сессии уходит со старым basis и
+        // получает ложный 409. Чужая сессия с реально устаревшим basis по-прежнему
+        // получает 409 — handoff действует только внутри своей цепочки.
+        refreshFrameBom: (projectId, body) => actions.runProjectWrite(
+          projectId,
+          (expectedRevision) => api.refreshFrameBom(projectId, { ...body, expectedRevision }),
+          { basisRevision: project?.revision, allowSameSessionHandoff: true },
+        ),
         loadProject: actions.loadProject.bind(actions),
       });
       if (outcome.cancelled || outcome.skipped) return;

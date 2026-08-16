@@ -375,7 +375,10 @@ describe("5. repeat refresh no dupes", () => {
     const after = loadProjectItems("p1");
     expect(after.filter((i) => i.materialId === "m073")).toHaveLength(1);
     expect(after[0].qty).toBe(12);
-    expect(revisionOf()).toBe(2);
+    // RELEASE C / F-03: only the first refresh changes anything. The second is a
+    // true no-op and must not consume a revision — a gratuitous bump invalidates
+    // the basis of every other open tab and produces false conflicts.
+    expect(revisionOf()).toBe(1);
   });
 });
 
@@ -892,7 +895,10 @@ describe("12. exact Builder twins are repaired inside the atomic refresh", () =>
       rackLabel: "Стеллаж A",
       purchaseDraft,
     });
-    expect(second.revision).toBe(2);
+    // RELEASE C / F-03: the second refresh is idempotent, so it reports the
+    // unchanged revision instead of burning a new one.
+    expect(second.revision).toBe(1);
+    expect(second.summary.noop).toBe(true);
     after = loadProjectItems("p1");
     expect(after.find((item) => item.id === canon.id).qty).toBe(10.815);
     expect(after.map((item) => item.id).sort()).toEqual(

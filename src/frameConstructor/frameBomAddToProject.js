@@ -328,6 +328,8 @@ export async function applyFrameBomLegacyDedupeRepair({
 
   const mergeOpts = buildFrameBomMergeOptions(drawingContext, null);
   const result = await refreshFrameBom(projectId, {
+    // Fallback basis — overridden by the revision write queue when the caller
+    // routes this through actions.runProjectWrite (see StellageFrameDrawingsPanel).
     expectedRevision: Number(project.revision) || 0,
     moduleRackKey: mergeOpts.moduleRackKey,
     stellageId: mergeOpts.stellageId,
@@ -444,6 +446,10 @@ export async function applyFrameBomRefreshRepair({
   }
 
   const result = await refreshFrameBom(projectId, {
+    // Fallback basis for direct (non-queued) callers. A refreshFrameBom backed by
+    // the revision write queue overrides this with the queue's authoritative
+    // expectedRevision, so the same session hands off its own revision instead of
+    // replaying the snapshot this component was rendered with.
     expectedRevision: Number(project.revision) || 0,
     moduleRackKey: mergeOpts.moduleRackKey,
     stellageId: mergeOpts.stellageId,
