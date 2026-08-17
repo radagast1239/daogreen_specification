@@ -13,9 +13,23 @@ import {
   PROJECT_OWNED_FIELD_KEYS,
   projectItemHasAdminActivity,
   projectItemHasProcurementActivity,
+  resolveItemRackLineage,
 } from "./projectItemOwnership.js";
 import { copyCatalogSnapshotFromMaterial } from "./materialCatalogSnapshot.js";
 import { isFrameBomLine, resolveBuilderPrefixedStellageId } from "./frameBomProjectItems.js";
+import { isFarmDeleteAuthorized, resolveFarmSectionAuthority } from "./farmBuilderHydration.js";
+
+/**
+ * Rows whose deletion authority comes from the farm section domain rather than
+ * from the rack universe or a room. Rack- and room-scoped rows keep their own
+ * pre-existing orphan rules.
+ */
+function isFarmScopedBuilderRow(item) {
+  if (!item) return false;
+  if (resolveItemRackLineage(item).known) return false;
+  if (item.roomId) return false;
+  return true;
+}
 
 function buildContext(builderContext = {}, existingItems = []) {
   const farmSectionNames = builderContext.farmSectionNames;
@@ -48,6 +62,16 @@ function buildContext(builderContext = {}, existingItems = []) {
         ? farmSectionNames
         : new Set(Array.isArray(farmSectionNames) ? farmSectionNames : []),
     farmSectionIds: resolvedFarmIds,
+    // Delete authority over the farm domain. Absent → farm rows are never
+    // dropped for being missing from the payload, whoever the caller is.
+    farmSectionAuthority: resolveFarmSectionAuthority(
+      builderContext.farmSectionAuthority !== undefined
+        ? builderContext.farmSectionAuthority
+        : resolvedFarmIds,
+    ),
+    resolvedFarmSections: Array.isArray(builderContext.resolvedFarmSections)
+      ? builderContext.resolvedFarmSections
+      : [],
     activeStellageIds: resolvedActive,
   };
 }
@@ -266,6 +290,8 @@ export function buildProjectItemsAfterBuilderSave({
   const ambiguousIds = [];
   /** Rows kept despite an orphan rack because procurement work exists on them. */
   const procurementBlockedIds = [];
+  /** Farm rows kept because this payload proved no authority over their section. */
+  const unprovenFarmIds = [];
   const invariantErrors = [];
 
   const items = [];
@@ -367,6 +393,13 @@ export function buildProjectItemsAfterBuilderSave({
       } else if (projectItemHasAdminActivity(ex)) {
         items.push(ex);
         resultIds.add(ex.id);
+      } else if (isFarmScopedBuilderRow(ex) && !isFarmDeleteAuthorized(ex, ctx)) {
+        // Fail-closed: this caller never proved it owns the row's section, so
+        // "absent from the payload" is not evidence the user removed it.
+        // Legacy-unmatched and legacy-ambiguous rows land here for every caller.
+        items.push(ex);
+        resultIds.add(ex.id);
+        unprovenFarmIds.push(ex.id);
       } else {
         removedBuilderIds.push(ex.id);
       }
@@ -475,6 +508,7 @@ export function buildProjectItemsAfterBuilderSave({
     preservedManualIds,
     ambiguousIds,
     procurementBlockedIds,
+    unprovenFarmIds,
     invariantErrors: [],
     blocked: false,
     debug: {

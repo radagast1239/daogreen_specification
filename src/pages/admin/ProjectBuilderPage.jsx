@@ -806,7 +806,15 @@ export default function ProjectBuilderPage() {
       const mergeResult = buildProjectItemsAfterBuilderSave({
         existingItems: loadedProject.items,
         generatedBuilderItems: built.items,
-        builderContext: { farmSectionNames, farmSectionIds, activeStellageIds },
+        builderContext: {
+          farmSectionNames,
+          farmSectionIds,
+          // Every sec.id here was proven hydrated by assertFarmReadyToSave and
+          // the per-section check above, so this draft owns those sections.
+          farmSectionAuthority: farmSectionIds,
+          resolvedFarmSections: sections,
+          activeStellageIds,
+        },
         materials: state.materials,
       });
       if (mergeResult.blocked) {
@@ -894,7 +902,9 @@ export default function ProjectBuilderPage() {
         ...buildProjectPayload({ status: effectiveStatus, nextStep, draftOverride, stellagesOverride }),
         builderSave: true,
         builderSaveMode: "full",
-        builderFarmHydration: buildBuilderFarmHydration(sections),
+        // Declared from the draft map itself, so the flag is evidence of what
+        // this client hydrated rather than an echo of the resolved section list.
+        builderFarmHydration: buildBuilderFarmHydration(sections, farmSectionLines),
       };
       if (loadedProjectId) {
         const updated = await actions.projectUpdate(

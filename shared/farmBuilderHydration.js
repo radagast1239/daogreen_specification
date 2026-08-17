@@ -47,6 +47,50 @@ export function classifyLegacyFarmSectionName(sectionName, sections = []) {
   return { status: LEGACY_SECTION_MATCH.UNMATCHED, sectionId: "" };
 }
 
+/**
+ * Which current farm section a row provably belongs to.
+ *
+ * `known` is true only when the row itself states its section (stable
+ * farmSectionId) or its legacy name maps to exactly one current section.
+ * A display name that matches nothing, or matches several sections, is not
+ * lineage — it leaves the row outside every authoritative domain.
+ */
+export function farmDomainSectionIdForItem(item, resolvedSections = []) {
+  const sid = resolveFarmSectionId(item);
+  if (sid) return { known: true, sectionId: sid };
+  const cls = classifyLegacyFarmSectionName(item?.section || item?.module, resolvedSections);
+  if (cls.status === LEGACY_SECTION_MATCH.SAFE_EXACT_UNIQUE && cls.sectionId) {
+    return { known: true, sectionId: cls.sectionId };
+  }
+  return { known: false, sectionId: "" };
+}
+
+/** Normalize a declared farm-section domain to a Set, or undefined when absent. */
+export function resolveFarmSectionAuthority(value) {
+  if (value instanceof Set) return value.size ? value : undefined;
+  if (Array.isArray(value)) {
+    const set = new Set(value.map((id) => String(id || "").trim()).filter(Boolean));
+    return set.size ? set : undefined;
+  }
+  return undefined;
+}
+
+/**
+ * Positive proof that an incoming builder payload is authoritative for this
+ * row's section — i.e. that "absent from the payload" really means "the user
+ * removed it" and not "this caller never knew the section existed".
+ *
+ * Fail-closed. Delete authority is never inferred from a missing declaration,
+ * a display-name mismatch, absence from the payload, or a client boolean.
+ */
+export function isFarmDeleteAuthorized(item, { farmSectionAuthority, resolvedFarmSections = [] } = {}) {
+  const domain = resolveFarmSectionAuthority(farmSectionAuthority);
+  if (!domain) return false;
+  const { known, sectionId } = farmDomainSectionIdForItem(item, resolvedFarmSections);
+  if (!known || !sectionId) return false;
+  return domain.has(String(sectionId));
+}
+
 export function farmItemBelongsToSection(item, sec, sections = []) {
   if (!item || !sec) return false;
   const sid = resolveFarmSectionId(item);
@@ -215,9 +259,38 @@ export function assertBuilderFarmHydrationPayload(patch, { resolvedSections = []
   }
 }
 
-export function buildBuilderFarmHydration(sections = []) {
+/**
+ * Server-side delete authority for a builder save.
+ *
+ * Derived from the sections the server itself resolved, intersected with what
+ * the payload declared — never from the client list alone, so a forged extra id
+ * cannot widen the domain. Returns undefined when nothing is proven.
+ */
+export function resolveServerFarmSectionAuthority(patch, { resolvedSections = [] } = {}) {
+  const hyd = patch?.builderFarmHydration;
+  if (!hyd || hyd.ready !== true || !Array.isArray(hyd.sectionIds)) return undefined;
+  const declared = new Set(hyd.sectionIds.map((id) => String(id || "").trim()).filter(Boolean));
+  const proven = (resolvedSections || [])
+    .map((s) => String(s?.id || "").trim())
+    .filter((id) => id && declared.has(id));
+  return proven.length ? new Set(proven) : undefined;
+}
+
+/**
+ * Declaration of which sections this client actually hydrated.
+ *
+ * When the draft map is supplied the ids are read from it, so the declaration
+ * is evidence rather than an echo of the resolved section list.
+ */
+export function buildBuilderFarmHydration(sections = [], farmSectionLines = undefined) {
+  const all = (sections || []).map((s) => String(s?.id || "").trim()).filter(Boolean);
+  if (farmSectionLines === undefined) {
+    return { ready: true, sectionIds: all };
+  }
+  const map = farmSectionLines && typeof farmSectionLines === "object" ? farmSectionLines : {};
+  const hydrated = all.filter((id) => Array.isArray(map[id]));
   return {
-    ready: true,
-    sectionIds: (sections || []).map((s) => String(s.id)).filter(Boolean),
+    ready: all.length > 0 && hydrated.length === all.length,
+    sectionIds: hydrated,
   };
 }

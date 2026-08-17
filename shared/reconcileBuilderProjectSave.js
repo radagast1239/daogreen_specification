@@ -126,6 +126,8 @@ export function reconcileBuilderItemsAgainstDb({
   materials = [],
   farmSectionIds,
   farmSectionNames,
+  farmSectionAuthority,
+  resolvedFarmSections = [],
 }) {
   const names = farmSectionNames != null
     ? farmSectionNames
@@ -134,7 +136,15 @@ export function reconcileBuilderItemsAgainstDb({
   const result = buildProjectItemsAfterBuilderSave({
     existingItems: dbItems,
     generatedBuilderItems: incomingItems,
-    builderContext: { farmSectionNames: names, farmSectionIds, activeStellageIds },
+    builderContext: {
+      farmSectionNames: names,
+      farmSectionIds,
+      // Explicitly undefined when unproven — never fall back to farmSectionIds,
+      // which may be a client-supplied list.
+      farmSectionAuthority,
+      resolvedFarmSections,
+      activeStellageIds,
+    },
     materials,
   });
   return {
@@ -148,6 +158,7 @@ export function reconcileBuilderItemsAgainstDb({
       preservedSpecIds: result.preservedSpecIds || [],
       preservedManualIds: result.preservedManualIds || [],
       procurementBlockedIds: result.procurementBlockedIds || [],
+      unprovenFarmIds: result.unprovenFarmIds || [],
     },
   };
 }
@@ -176,7 +187,13 @@ export function buildBuilderSaveWarnings(meta = {}) {
  * Apply builder patch on top of live DB project without wiping admin state.
  * Returns a safe patch for updateProject (items / manualParams / status adjusted).
  */
-export function reconcileBuilderProjectPatch(dbProject, patch = {}, { materials = [], farmSectionIds, farmSectionNames } = {}) {
+export function reconcileBuilderProjectPatch(dbProject, patch = {}, {
+  materials = [],
+  farmSectionIds,
+  farmSectionNames,
+  farmSectionAuthority,
+  resolvedFarmSections = [],
+} = {}) {
   if (!dbProject) {
     const err = new Error("Project not found for builder reconcile");
     err.code = "NOT_FOUND";
@@ -217,6 +234,8 @@ export function reconcileBuilderProjectPatch(dbProject, patch = {}, { materials 
       materials,
       farmSectionIds: ids,
       farmSectionNames,
+      farmSectionAuthority,
+      resolvedFarmSections,
     });
     if (reconciled.blocked) {
       const err = new Error(reconciled.invariantErrors.join("; ") || "Builder reconcile blocked");

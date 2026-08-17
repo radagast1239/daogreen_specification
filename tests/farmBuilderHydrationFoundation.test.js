@@ -9,7 +9,11 @@ import {
   LEGACY_SECTION_MATCH,
   assertBuilderFarmHydrationPayload,
   assertFarmSectionMapComplete,
+  buildBuilderFarmHydration,
   classifyLegacyFarmSectionName,
+  farmDomainSectionIdForItem,
+  isFarmDeleteAuthorized,
+  resolveServerFarmSectionAuthority,
   enrichEmptyCatalogDisplayFields,
   farmBuilderHydrationError,
   farmBuilderSourcesReady,
@@ -517,23 +521,100 @@ describe("F-NAME stable identity / legacy preserve", () => {
 });
 
 describe("F-SAVE fail-closed vs legit zero selection", () => {
-  it("OLD frontend path can delete unmatched BUILDER farm rows", () => {
-    const existing = [{
-      id: "it_farm",
-      materialId: "c_0",
-      name: "Позиция",
-      section: "Климат кастом 34",
-      module: "Климат кастом 34",
-      qty: 2,
-      includedInProject: true,
-      enabled: true,
-    }];
-    const old = buildProjectItemsAfterBuilderSave({
-      existingItems: existing,
+  const farmRow = (over = {}) => ({
+    id: "ln_farm",
+    materialId: "c_0",
+    name: "Позиция",
+    section: "Климат кастом 34",
+    module: "Климат кастом 34",
+    qty: 2,
+    includedInProject: true,
+    enabled: true,
+    ...over,
+  });
+
+  it("name-only context has no delete authority over farm rows", () => {
+    // The old destructive path: display names echoed by the caller were enough
+    // to drop a row that was simply absent from the payload.
+    const res = buildProjectItemsAfterBuilderSave({
+      existingItems: [farmRow()],
       generatedBuilderItems: [],
       builderContext: { farmSectionNames: new Set(["Климат кастом 34"]) },
     });
-    expect(old.removedBuilderIds).toContain("it_farm");
+    expect(res.removedBuilderIds).not.toContain("ln_farm");
+    expect(res.unprovenFarmIds).toContain("ln_farm");
+    expect(res.items.find((it) => it.id === "ln_farm")).toBeTruthy();
+  });
+
+  it("proven authority over the row's section restores the delete", () => {
+    const res = buildProjectItemsAfterBuilderSave({
+      existingItems: [farmRow({ farmSectionId: CUSTOM_34 })],
+      generatedBuilderItems: [],
+      builderContext: {
+        farmSectionNames: new Set(["Климат кастом 34"]),
+        farmSectionAuthority: new Set([CUSTOM_34]),
+        resolvedFarmSections: customSections,
+      },
+    });
+    expect(res.removedBuilderIds).toContain("ln_farm");
+  });
+
+  /** What the backend passes on a proven save: ownership signal + server domain. */
+  const ownedContext = (over = {}) => ({
+    farmSectionNames: new Set(customSections.map((s) => s.name)),
+    farmSectionIds: new Set(customSections.map((s) => s.id)),
+    resolvedFarmSections: customSections,
+    ...over,
+  });
+
+  it("authority over other sections never reaches this row", () => {
+    const res = buildProjectItemsAfterBuilderSave({
+      existingItems: [farmRow({ farmSectionId: CUSTOM_34 })],
+      generatedBuilderItems: [],
+      builderContext: ownedContext({ farmSectionAuthority: new Set(["sec_somewhere_else"]) }),
+    });
+    expect(res.removedBuilderIds).not.toContain("ln_farm");
+    expect(res.unprovenFarmIds).toContain("ln_farm");
+    expect(res.items.find((it) => it.id === "ln_farm")).toBeTruthy();
+  });
+
+  it("legacy SAFE_EXACT_UNIQUE row participates once its mapped section is authoritative", () => {
+    const legacy = farmRow({ id: "ln_legacy_safe", farmSectionId: "" });
+    const withAuthority = buildProjectItemsAfterBuilderSave({
+      existingItems: [legacy],
+      generatedBuilderItems: [],
+      builderContext: ownedContext({ farmSectionAuthority: new Set([CUSTOM_34]) }),
+    });
+    expect(withAuthority.removedBuilderIds).toContain("ln_legacy_safe");
+  });
+
+  it("legacy AMBIGUOUS name is never auto-assigned, so never deletable", () => {
+    const legacy = farmRow({ id: "ln_legacy_safe", farmSectionId: "" });
+    const dupSections = [...customSections, { id: "dup", name: "Климат кастом 34" }];
+    const ambiguous = buildProjectItemsAfterBuilderSave({
+      existingItems: [legacy],
+      generatedBuilderItems: [],
+      builderContext: ownedContext({
+        farmSectionAuthority: new Set([CUSTOM_34, "dup"]),
+        resolvedFarmSections: dupSections,
+      }),
+    });
+    expect(ambiguous.removedBuilderIds).not.toContain("ln_legacy_safe");
+    expect(ambiguous.unprovenFarmIds).toContain("ln_legacy_safe");
+  });
+
+  it("legacy UNMATCHED name is never deletable even under full authority", () => {
+    const ghost = farmRow({ id: "ln_ghost", farmSectionId: "", section: "Раздела нет", module: "Раздела нет" });
+    const res = buildProjectItemsAfterBuilderSave({
+      existingItems: [ghost],
+      generatedBuilderItems: [],
+      builderContext: ownedContext({
+        farmSectionNames: new Set([...customSections.map((s) => s.name), "Раздела нет"]),
+        farmSectionAuthority: new Set(customSections.map((s) => s.id)),
+      }),
+    });
+    expect(res.removedBuilderIds).not.toContain("ln_ghost");
+    expect(res.unprovenFarmIds).toContain("ln_ghost");
   });
 
   it("missing section map never means delete everything", () => {
@@ -602,7 +683,80 @@ describe("price / link override regression", () => {
   });
 });
 
+describe("farm delete authority", () => {
+  it("farmDomainSectionIdForItem knows stable ids and unique legacy names only", () => {
+    expect(farmDomainSectionIdForItem({ farmSectionId: CUSTOM_34 }, customSections)).toEqual({
+      known: true, sectionId: CUSTOM_34,
+    });
+    expect(farmDomainSectionIdForItem({ section: "Климат кастом 34" }, customSections)).toEqual({
+      known: true, sectionId: CUSTOM_34,
+    });
+    expect(farmDomainSectionIdForItem({ section: "Раздела нет" }, customSections).known).toBe(false);
+    expect(farmDomainSectionIdForItem({ section: "" }, customSections).known).toBe(false);
+    expect(farmDomainSectionIdForItem(
+      { section: "Дубль" },
+      [{ id: "a", name: "Дубль" }, { id: "b", name: "Дубль" }],
+    ).known).toBe(false);
+  });
+
+  it("isFarmDeleteAuthorized fails closed without a declared domain", () => {
+    const row = { farmSectionId: CUSTOM_34 };
+    expect(isFarmDeleteAuthorized(row, {})).toBe(false);
+    expect(isFarmDeleteAuthorized(row, { farmSectionAuthority: new Set() })).toBe(false);
+    expect(isFarmDeleteAuthorized(row, { farmSectionAuthority: [] })).toBe(false);
+    expect(isFarmDeleteAuthorized(row, { farmSectionAuthority: new Set(["other"]) })).toBe(false);
+    expect(isFarmDeleteAuthorized(row, { farmSectionAuthority: new Set([CUSTOM_34]) })).toBe(true);
+    expect(isFarmDeleteAuthorized(row, { farmSectionAuthority: [CUSTOM_34] })).toBe(true);
+  });
+
+  it("server authority is resolved sections narrowed by the declaration, never widened", () => {
+    const resolvedSections = customSections;
+    const all = resolvedSections.map((s) => s.id);
+    expect(resolveServerFarmSectionAuthority(
+      { builderFarmHydration: { ready: true, sectionIds: [...all, "forged_extra"] } },
+      { resolvedSections },
+    )).toEqual(new Set(all));
+    expect(resolveServerFarmSectionAuthority(
+      { builderFarmHydration: { ready: true, sectionIds: ["forged_extra"] } },
+      { resolvedSections },
+    )).toBeUndefined();
+    expect(resolveServerFarmSectionAuthority({}, { resolvedSections })).toBeUndefined();
+    expect(resolveServerFarmSectionAuthority(
+      { builderFarmHydration: { ready: false, sectionIds: all } },
+      { resolvedSections },
+    )).toBeUndefined();
+    expect(resolveServerFarmSectionAuthority(
+      { builderFarmHydration: true },
+      { resolvedSections },
+    )).toBeUndefined();
+  });
+
+  it("buildBuilderFarmHydration declares what was actually hydrated", () => {
+    const sections = [{ id: "a" }, { id: "b" }];
+    expect(buildBuilderFarmHydration(sections, { a: [], b: [] })).toEqual({
+      ready: true, sectionIds: ["a", "b"],
+    });
+    expect(buildBuilderFarmHydration(sections, { a: [] })).toEqual({
+      ready: false, sectionIds: ["a"],
+    });
+    expect(buildBuilderFarmHydration(sections, {})).toEqual({ ready: false, sectionIds: [] });
+    expect(buildBuilderFarmHydration([], {})).toEqual({ ready: false, sectionIds: [] });
+    // Legacy two-arg-less call still echoes the resolved list.
+    expect(buildBuilderFarmHydration(sections)).toEqual({ ready: true, sectionIds: ["a", "b"] });
+  });
+});
+
 describe("mutation proofs", () => {
+  it("fails if a missing sec.id is reported as a complete map", () => {
+    const sections = [{ id: "a" }, { id: "b" }];
+    expect(isFarmSectionMapComplete({ a: [], b: [] }, sections)).toBe(true);
+    expect(isFarmSectionMapComplete({ a: [] }, sections)).toBe(false);
+    expect(isFarmSectionMapComplete({ b: [] }, sections)).toBe(false);
+    expect(isFarmSectionMapComplete({}, sections)).toBe(false);
+    expect(isFarmSectionMapComplete({ a: [], b: null }, sections)).toBe(false);
+    expect(isFarmSectionMapComplete({ a: [], b: [], extra: [] }, sections)).toBe(true);
+  });
+
   it("fails if missing sec.id is treated as []", () => {
     expect(farmSectionDraftRowCount({}, CUSTOM_34)).not.toBe(0);
     expect(farmSectionDraftRowCount({}, CUSTOM_34)).toBeNull();

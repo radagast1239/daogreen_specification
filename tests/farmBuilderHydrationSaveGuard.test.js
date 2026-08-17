@@ -28,6 +28,11 @@ function resolvedSectionIds() {
   return resolveFarmSections({}).map((s) => s.id);
 }
 
+/**
+ * Real builder farm rows carry `ln_*` ids (blankLine → uid("ln")). An `it_*` id
+ * is classified SPEC_MANUAL and preserved on every revision, so a fixture using
+ * one cannot demonstrate the destructive regression at all.
+ */
 function farmItem(id, overrides = {}) {
   const sec = FARM_SECTIONS.find((s) => s.id === "sec_klimat") || FARM_SECTIONS[0];
   return {
@@ -93,7 +98,7 @@ describe("backend farm hydration destructive guard (P0)", () => {
       name: "Farm P0",
       client: "C",
       status: "active",
-      items: [farmItem("it_farm_keep")],
+      items: [farmItem("ln_farm_keep")],
       stellageConfigs: [],
     });
     expect(loadProjectItems(created.id)).toHaveLength(1);
@@ -113,7 +118,7 @@ describe("backend farm hydration destructive guard (P0)", () => {
       thrown = e;
     }
     expect(thrown?.code).toBe(BUILDER_FARM_HYDRATION_INCOMPLETE);
-    expect(loadProjectItems(created.id).map((it) => it.id)).toEqual(["it_farm_keep"]);
+    expect(loadProjectItems(created.id).map((it) => it.id)).toEqual(["ln_farm_keep"]);
   });
 
   it("incomplete builderFarmHydration payload is rejected", () => {
@@ -121,7 +126,7 @@ describe("backend farm hydration destructive guard (P0)", () => {
       name: "Farm P0",
       client: "C",
       status: "active",
-      items: [farmItem("it_farm_keep")],
+      items: [farmItem("ln_farm_keep")],
     });
     let thrown;
     try {
@@ -144,7 +149,7 @@ describe("backend farm hydration destructive guard (P0)", () => {
       name: "Farm P0",
       client: "C",
       status: "active",
-      items: [farmItem("it_farm_clear")],
+      items: [farmItem("ln_farm_clear")],
     });
     const saved = updateProject(created.id, {
       name: "Farm P0",
@@ -157,7 +162,7 @@ describe("backend farm hydration destructive guard (P0)", () => {
       builderFarmHydration: { ready: true, sectionIds: resolvedSectionIds() },
     });
     expect(saved).toBeTruthy();
-    expect(loadProjectItems(created.id).find((it) => it.id === "it_farm_clear")).toBeFalsy();
+    expect(loadProjectItems(created.id).find((it) => it.id === "ln_farm_clear")).toBeFalsy();
   });
 
   it("unmatched legacy section name is preserved even on hydrated save", () => {
@@ -165,8 +170,8 @@ describe("backend farm hydration destructive guard (P0)", () => {
       name: "Farm P0",
       client: "C",
       status: "active",
-      items: [farmItem("it_unmatched", {
-        id: "it_unmatched",
+      items: [farmItem("ln_unmatched", {
+        id: "ln_unmatched",
         section: "Призрачный раздел 2019",
         module: "Призрачный раздел 2019",
         farmSectionId: "",
@@ -182,7 +187,7 @@ describe("backend farm hydration destructive guard (P0)", () => {
       stellageConfigs: [],
       builderFarmHydration: { ready: true, sectionIds: resolvedSectionIds() },
     });
-    expect(loadProjectItems(created.id).map((it) => it.id)).toContain("it_unmatched");
+    expect(loadProjectItems(created.id).map((it) => it.id)).toContain("ln_unmatched");
   });
 
   it("persists farm_section_id on new builder items", () => {
@@ -199,11 +204,11 @@ describe("backend farm hydration destructive guard (P0)", () => {
       builderSave: true,
       builderSaveMode: "full",
       expectedRevision: rev(created.id),
-      items: [farmItem("it_new_stamp", { farmSectionId: sec.id, section: sec.name })],
+      items: [farmItem("ln_new_stamp", { farmSectionId: sec.id, section: sec.name })],
       stellageConfigs: [],
       builderFarmHydration: { ready: true, sectionIds: resolvedSectionIds() },
     });
-    const row = loadProjectItems(created.id).find((it) => it.id === "it_new_stamp");
+    const row = loadProjectItems(created.id).find((it) => it.id === "ln_new_stamp");
     expect(row.farmSectionId).toBe(sec.id);
   });
 });

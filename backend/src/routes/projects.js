@@ -26,6 +26,7 @@ import {
 import {
   mustAssertFarmHydration,
   assertBuilderFarmHydrationPayload,
+  resolveServerFarmSectionAuthority,
   resolveVisibleFarmSections,
 } from "../../../shared/farmBuilderHydration.js";
 import { validateProjectForPublish, validateProjectForPublishFromItems } from "../services/publishRules.js";
@@ -699,6 +700,7 @@ export function updateProject(id, patch) {
 
     let workingPatch = patch;
     let resolvedSections = [];
+    let farmSectionAuthority;
     if (isBuilderProjectSave(patch) && !isBuilderTitleOnlySave(patch)) {
       const settings = loadAppSettingsMap();
       const farmType = patch.type || cur.type;
@@ -706,6 +708,10 @@ export function updateProject(id, patch) {
       if (mustAssertFarmHydration(patch, { existingItems: cur.items || [], resolvedSections })) {
         assertBuilderFarmHydrationPayload(patch, { resolvedSections });
       }
+      // Authority is the server's own resolved sections narrowed by what the
+      // payload declared — never the client list on its own. Undefined here
+      // means no farm row may be dropped for being absent from the payload.
+      farmSectionAuthority = resolveServerFarmSectionAuthority(patch, { resolvedSections });
     }
     if (isBuilderProjectSave(patch)) {
       // Live DB is the source of truth for SpecEditor-owned fields. Incoming
@@ -714,6 +720,8 @@ export function updateProject(id, patch) {
       const hyd = patch.builderFarmHydration;
       workingPatch = reconcileBuilderProjectPatch(cur, patch, {
         materials: listMaterials(),
+        farmSectionAuthority,
+        resolvedFarmSections: resolvedSections,
         ...(hyd?.ready === true ? {
           farmSectionIds: hyd.sectionIds,
           farmSectionNames: resolvedSections.map((s) => s.name),
