@@ -43,4 +43,32 @@ describe("hydrateCatalogEditorLine", () => {
     });
     expect(materials[0].basePrice).toBe(3500);
   });
+
+  it("preserves a pending specComment draft and does not copy catalog clientNote into it", () => {
+    const materials = [{
+      id: "m1",
+      name: "Болт",
+      unit: "шт.",
+      basePrice: 10,
+      clientNote: "Комментарий из материала",
+    }];
+    const qtyOnly = hydrateCatalogEditorLine({
+      id: "ln1",
+      materialId: "m1",
+      included: false,
+      qty: 2,
+    }, materials);
+    expect(qtyOnly.specComment).toBe("");
+    expect(qtyOnly.clientNote).toBe("Комментарий из материала");
+
+    const withDraft = hydrateCatalogEditorLine({
+      ...qtyOnly,
+      qty: 3,
+      specComment: "PROJECT",
+    }, materials);
+    expect(withDraft.specComment).toBe("PROJECT");
+    expect(withDraft.clientNote).toBe("Комментарий из материала");
+    expect(withDraft.farmSectionId).toBe("");
+    expect(materials[0].clientNote).toBe("Комментарий из материала");
+  });
 });

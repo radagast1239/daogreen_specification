@@ -3,6 +3,7 @@ import {
   itemHasAdminComments,
   itemHasClientNote,
   itemHasInternalNote,
+  specCommentPlaceholder,
 } from "../src/lib/specItemComments.js";
 
 describe("specItemComments", () => {
@@ -23,5 +24,15 @@ describe("specItemComments", () => {
   it("does not treat clientComment as admin comment fields", () => {
     expect(itemHasAdminComments({ clientComment: "from client" })).toBe(false);
     expect(itemHasAdminComments({ specComment: "project override" })).toBe(false);
+  });
+
+  it("placeholder shows catalog helper and never uses specComment as the input value", () => {
+    expect(specCommentPlaceholder({ clientNote: "CATALOG", specComment: "" })).toBe(
+      "Комментарий из материала: CATALOG",
+    );
+    expect(specCommentPlaceholder({ clientNote: "CATALOG", specComment: "PROJECT" })).toBe(
+      "Комментарий из материала: CATALOG",
+    );
+    expect(specCommentPlaceholder({ clientNote: "", specComment: "" })).toBe("Комментарий к позиции");
   });
 });

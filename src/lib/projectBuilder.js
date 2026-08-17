@@ -268,6 +268,7 @@ export function buildProjectFromBuilder({
       ...(priceOverridden ? { price: normalizedLinePrice, priceOverridden: true } : {}),
       ...(linkOverridden ? { link: line.link || "", linkOverridden: true } : {}),
       ...(linkAltOverridden ? { linkAlt: line.linkAlt || "", linkAltOverridden: true } : {}),
+      specComment: String(line.specComment || ""),
     };
     const hydrated = hydrateLinePhoto({ ...fromCatalog, ...projectOverrides }, materials);
     items.push(lineToProjectItem(hydrated, section, order++, opts));
