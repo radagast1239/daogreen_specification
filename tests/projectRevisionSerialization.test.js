@@ -485,11 +485,15 @@ describe("same-session revision serialization", () => {
     const discoveredC = { id: "c", revision: 1, name: "new" };
 
     expect(acceptProjectSnapshot(currentA, staleA)).toBe(currentA);
-    expect(acceptProjectSnapshot(currentB, equalB)).toBe(equalB);
+    expect(acceptProjectSnapshot(currentB, equalB)).toEqual({ ...equalB, itemsSource: "summary" });
     expect(acceptProjectList(
       [currentA, currentB],
       [staleA, equalB, discoveredC],
-    )).toEqual([currentA, equalB, discoveredC]);
+    )).toEqual([
+      currentA,
+      { ...equalB, itemsSource: "summary" },
+      { ...discoveredC, itemsSource: "summary" },
+    ]);
 
     const afterLocalWrite = reducer(
       { projects: [currentA], materials: [], ready: true },

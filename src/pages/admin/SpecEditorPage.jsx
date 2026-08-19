@@ -41,6 +41,11 @@ import {
   num,
 } from "../../store/helpers.js";
 import { useStore } from "../../store/StoreContext.jsx";
+import {
+  isFullProject,
+  resolveSpecEditorHydrationView,
+  shouldShowSpecEmptyState,
+} from "../../store/projectHydration.js";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useParams, Link, useSearchParams, useNavigate, useLocation } from "react-router-dom";
 import ProjectWorkspaceHeader from "../../components/ProjectWorkspaceHeader.jsx";
@@ -166,7 +171,8 @@ export default function SpecEditorPage() {
   const [tab, setTab] = useState("spec");
   const [versionMsg, setVersionMsg] = useState("");
   const [linkOpen, setLinkOpen] = useState(false);
-  const [loading, setLoading] = useState(!project);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(null);
   const [companyName, setCompanyName] = useState("Daogreen");
   const [linkTemplate, setLinkTemplate] = useState("");
   const [activity, setActivity] = useState([]);
@@ -310,17 +316,35 @@ export default function SpecEditorPage() {
     api.listSectionTemplates().then(setSectionTemplates).catch(() => setSectionTemplates([]));
   }, [project?.updatedAt]);
 
-  useEffect(() => {
-    if (!id) return;
-    setLoading(true);
-    actions.loadProject(id).finally(() => setLoading(false));
-  }, [id, actions]);
+  const needsFullProject = Boolean(id) && !(project?.id === id && isFullProject(project));
 
   useEffect(() => {
-    if (!project || loading) return;
+    if (!id) return undefined;
+    if (!needsFullProject) {
+      setLoading(false);
+      setLoadError(null);
+      return undefined;
+    }
+    let cancelled = false;
+    setLoadError(null);
+    setLoading(true);
+    actions.ensureFullProject(id)
+      .catch((err) => {
+        if (!cancelled) setLoadError(err);
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [id, actions, needsFullProject]);
+
+  useEffect(() => {
+    if (!isFullProject(project) || project.id !== id) return;
     if (!isDraftProject(project)) return;
     nav(buildBuilderDraftPath(project.id, { step: resolveBuilderWizardStep(project) }), { replace: true });
-  }, [project, loading, nav]);
+  }, [project, id, nav]);
 
   // Declared above the early returns so the hook order stays stable while the
   // project is still loading.
@@ -342,11 +366,45 @@ export default function SpecEditorPage() {
     ]);
   }, [actions, project?.id, refreshAvailableMaterials]);
 
-  if (loading && !project) {
+  const hydrationView = resolveSpecEditorHydrationView({
+    requestedId: id,
+    project,
+    loadError,
+    loadPending: loading,
+  });
+
+  if (hydrationView.view === "loading") {
     return (
       <div className="content">
         <PageSkeleton lines={3} />
       </div>
+    );
+  }
+
+  if (hydrationView.view === "error") {
+    return (
+      <>
+        <PageHeader title="Не удалось загрузить проект" />
+        <div className="content">
+          <Empty title="Не удалось загрузить проект" hint={hydrationView.message}>
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => {
+                setLoadError(null);
+                setLoading(true);
+                actions.ensureFullProject(id)
+                  .then(() => setLoadError(null))
+                  .catch(setLoadError)
+                  .finally(() => setLoading(false));
+              }}
+            >
+              Повторить
+            </button>
+            <Link className="btn" to="/">К проектам</Link>
+          </Empty>
+        </div>
+      </>
     );
   }
 
@@ -884,7 +942,7 @@ export default function SpecEditorPage() {
         workspaceView={workspaceView}
         onWorkspaceViewChange={handleWorkspaceViewChange}
         statusLabel={getProjectStatusLabel(project.status)}
-        workingTotal={totals.budget}
+        workingTotal={isFullProject(project) ? totals.budget : undefined}
         publishedTotal={project.publishedRelease?.plannedTotal}
         readinessLabel={headerReadinessLabel}
         formatMoney={(value) => money(value, project.currency)}
@@ -1829,7 +1887,7 @@ function SpecTab({
 
   const openAddItem = (module) => setAddMaterialModule(module);
 
-  if (!project.items.length)
+  if (shouldShowSpecEmptyState(project))
     return <Empty title="В проекте нет позиций" hint="Добавь модули при создании проекта или вручную ниже." />;
 
   if (clientPreview && !displayItems.length)

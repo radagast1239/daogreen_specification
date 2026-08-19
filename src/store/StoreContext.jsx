@@ -14,27 +14,20 @@ import { createRevisionWriteQueue } from "../lib/revisionWriteQueue.js";
 import { Modal } from "../components/ui.jsx";
 import { reconcileItemCatalogFields } from "../../shared/itemTypes.js";
 import { createDebouncedTask } from "../lib/debouncedTask.js";
+import {
+  ITEMS_SOURCE_FULL,
+  ITEMS_SOURCE_SUMMARY,
+  acceptProjectList,
+  acceptProjectSnapshot,
+  assertProjectFullyHydrated,
+  createFullProjectLoader,
+  isFullProject,
+} from "./projectHydration.js";
 
 export { buildItemsFromModules };
+export { acceptProjectList, acceptProjectSnapshot, isFullProject };
 
 const StoreContext = createContext(null);
-
-function incomingProjectIsOlder(current, incoming) {
-  const currentRevision = Number(current?.revision) || 0;
-  const incomingRevision = Number(incoming?.revision) || 0;
-  return currentRevision > 0 && incomingRevision > 0 && incomingRevision < currentRevision;
-}
-
-export function acceptProjectSnapshot(current, incoming) {
-  return incomingProjectIsOlder(current, incoming) ? current : incoming;
-}
-
-export function acceptProjectList(currentProjects = [], incomingProjects = []) {
-  const currentById = new Map((currentProjects || []).map((project) => [project.id, project]));
-  return (incomingProjects || []).map((incoming) =>
-    acceptProjectSnapshot(currentById.get(incoming?.id), incoming)
-  );
-}
 
 function reconcileStoredItem(item, materials = []) {
   const material = item?.materialId
@@ -50,7 +43,7 @@ export function reducer(state, action) {
         ...state,
         ...action.payload,
         ...(Array.isArray(action.payload?.projects)
-          ? { projects: acceptProjectList(state.projects, action.payload.projects) }
+          ? { projects: acceptProjectList(state.projects, action.payload.projects, ITEMS_SOURCE_SUMMARY) }
           : {}),
         ready: true,
       };
@@ -63,12 +56,17 @@ export function reducer(state, action) {
     case "MODULES_SET":
       return { ...state, modules: action.modules, modulesLoaded: true };
     case "PROJECTS_SET":
-      return { ...state, projects: acceptProjectList(state.projects, action.projects) };
+      return {
+        ...state,
+        projects: acceptProjectList(state.projects, action.projects, action.itemsSource || ITEMS_SOURCE_SUMMARY),
+      };
     case "PROJECT_SET":
       return {
         ...state,
         projects: state.projects.map((p) =>
-          p.id === action.project.id ? acceptProjectSnapshot(p, action.project) : p
+          p.id === action.project.id
+            ? acceptProjectSnapshot(p, action.project, action.itemsSource || ITEMS_SOURCE_FULL)
+            : p
         ),
       };
     case "DASHBOARD_SET":
@@ -89,7 +87,13 @@ export function reducer(state, action) {
     case "MATERIAL_REMOVE":
       return { ...state, materials: state.materials.filter((x) => x.id !== action.id) };
     case "PROJECT_PREPEND":
-      return { ...state, projects: [action.project, ...state.projects] };
+      return {
+        ...state,
+        projects: [
+          acceptProjectSnapshot(null, action.project, action.itemsSource || ITEMS_SOURCE_FULL),
+          ...state.projects,
+        ],
+      };
     case "PROJECT_REMOVE":
       return { ...state, projects: state.projects.filter((p) => p.id !== action.id) };
     case "PROJECT_TOKEN":
@@ -196,7 +200,11 @@ export function reducer(state, action) {
     }
     case "PROJECT_ENSURE": {
       const existing = state.projects.find((p) => p.id === action.project?.id);
-      const accepted = acceptProjectSnapshot(existing, action.project);
+      const accepted = acceptProjectSnapshot(
+        existing,
+        action.project,
+        action.itemsSource || ITEMS_SOURCE_FULL,
+      );
       const project = accepted === existing
         ? existing
         : reconcileProjectItemsVisibility(accepted, state.materials);
@@ -255,6 +263,7 @@ export function StoreProvider({ children }) {
   const modulesInflight = useRef(null);
   const itemPatchQueueRef = useRef(null);
   const runProjectWriteRef = useRef(null);
+  const fullProjectLoaderRef = useRef(null);
 
   const currentProjectBasisRevision = useCallback((projectId) => {
     const fromState = Number(
@@ -289,6 +298,24 @@ export function StoreProvider({ children }) {
       onError: noteRevisionConflict,
     });
   }
+
+  if (!fullProjectLoaderRef.current) {
+    fullProjectLoaderRef.current = createFullProjectLoader({
+      getState: () => stateRef.current,
+      fetchProject: (id) => apiClient.getProject(id),
+      onLoaded: (project) => {
+        acceptLocalProjectRevision(revisionRef.current, project?.id, project);
+        dispatch({ type: "PROJECT_ENSURE", project, itemsSource: ITEMS_SOURCE_FULL });
+      },
+    });
+  }
+
+  const requireHydratedProject = useCallback((projectId) => {
+    assertProjectFullyHydrated(
+      stateRef.current.projects.find((project) => project.id === projectId),
+      projectId,
+    );
+  }, []);
 
   const runProjectWrite = useCallback((projectId, sender, options) =>
     projectWriteQueueRef.current.run(projectId, sender, options), []);
@@ -548,9 +575,11 @@ export function StoreProvider({ children }) {
         dispatch({ type: "PROJECT_REMOVE", id });
       },
       async itemUpdate(projectId, itemId, patch) {
+        requireHydratedProject(projectId);
         return itemPatchQueueRef.current(`${projectId}:${itemId}`, { projectId, itemId, patch });
       },
       async itemAdd(projectId, item) {
+        requireHydratedProject(projectId);
         const created = await runProjectWrite(
           projectId,
           (expectedRevision) => apiClient.addItem(projectId, item, expectedRevision),
@@ -566,6 +595,7 @@ export function StoreProvider({ children }) {
        * than patched optimistically — the identity fields all move together.
        */
       async itemReplaceMaterial(projectId, itemId, { materialId, allowUnitMismatch = false } = {}) {
+        requireHydratedProject(projectId);
         const updated = await runProjectWrite(
           projectId,
           (expectedRevision) => apiClient.replaceItemMaterial(
@@ -581,6 +611,7 @@ export function StoreProvider({ children }) {
         return updated;
       },
       async itemDelete(projectId, itemId) {
+        requireHydratedProject(projectId);
         await runProjectWrite(
           projectId,
           (expectedRevision) => apiClient.deleteItem(projectId, itemId, expectedRevision),
@@ -597,10 +628,14 @@ export function StoreProvider({ children }) {
       async loadProject(id) {
         const p = await apiClient.getProject(id);
         acceptLocalProjectRevision(revisionRef.current, id, p);
-        dispatch({ type: "PROJECT_ENSURE", project: p });
+        dispatch({ type: "PROJECT_ENSURE", project: p, itemsSource: ITEMS_SOURCE_FULL });
         return p;
       },
+      async ensureFullProject(id) {
+        return fullProjectLoaderRef.current.load(id);
+      },
       applyItemsVisibilityPatch(projectId, itemIds, patch) {
+        requireHydratedProject(projectId);
         dispatch({ type: "PROJECT_ITEMS_VISIBILITY_PATCH", projectId, itemIds, patch });
       },
       async clientPatchItem(token, itemId, patch, basisRevision) {
@@ -614,6 +649,7 @@ export function StoreProvider({ children }) {
         return { ok: false, code: "CLIENT_ENGINEERING_MUTATION_FORBIDDEN" };
       },
       async bulkPatchItems(projectId, body) {
+        requireHydratedProject(projectId);
         return runProjectWrite(
           projectId,
           (expectedRevision) => apiClient.bulkPatchItems(projectId, { ...body, expectedRevision }),
@@ -621,6 +657,7 @@ export function StoreProvider({ children }) {
         );
       },
       async refreshItemsFromMaterial(projectId, body, context) {
+        requireHydratedProject(projectId);
         const result = await runProjectWrite(
           projectId,
           (expectedRevision) => apiClient.refreshItemsFromMaterial(
@@ -636,6 +673,7 @@ export function StoreProvider({ children }) {
         return result;
       },
       async applySectionTemplate(projectId, body) {
+        requireHydratedProject(projectId);
         return runProjectWrite(
           projectId,
           (expectedRevision) => apiClient.applySectionTemplate(
@@ -646,6 +684,7 @@ export function StoreProvider({ children }) {
         );
       },
       async importFromProject(projectId, body) {
+        requireHydratedProject(projectId);
         return runProjectWrite(
           projectId,
           (expectedRevision) => apiClient.importFromProject(
@@ -656,6 +695,7 @@ export function StoreProvider({ children }) {
         );
       },
       async reviewReplacement(projectId, itemId, body) {
+        requireHydratedProject(projectId);
         return runProjectWrite(
           projectId,
           (expectedRevision) => apiClient.reviewReplacement(
@@ -680,6 +720,7 @@ export function StoreProvider({ children }) {
       refreshProjects,
       refreshDashboard,
       runProjectWrite,
+      requireHydratedProject,
       noteRevisionConflict,
       scheduleReleaseFlagsRefresh,
     ]
