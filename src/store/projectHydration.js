@@ -14,6 +14,7 @@ export const ITEMS_SOURCE_SUMMARY = "summary";
 export const ITEMS_SOURCE_FULL = "full";
 export const SPEC_EMPTY_TITLE = "В проекте нет позиций";
 export const FULL_PROJECT_NOT_APPLIED = "FULL_PROJECT_NOT_APPLIED";
+export const FULL_PROJECT_RESPONSE_MISMATCH = "FULL_PROJECT_RESPONSE_MISMATCH";
 export const HYDRATION_STALLED_MESSAGE = "Проект не догрузился полностью. Повторите попытку.";
 
 export function isFullProject(project) {
@@ -195,18 +196,44 @@ export function createFullProjectLoader({ getState, fetchProject, onLoaded }) {
       const job = Promise.resolve()
         .then(() => fetchProject(id))
         .then((project) => {
+          const currentBeforeDispatch = projectFromState(id);
+          const currentRevision = projectRevisionOf(currentBeforeDispatch);
+          const responseRevision = projectRevisionOf(project);
+
+          if (!project || project.id !== id) {
+            const err = new Error(HYDRATION_STALLED_MESSAGE);
+            err.code = FULL_PROJECT_RESPONSE_MISMATCH;
+            err.projectId = id;
+            err.responseProjectId = project?.id || null;
+            err.targetRevision = targetRevision;
+            err.responseRevision = responseRevision;
+            throw err;
+          }
+
+          // A request whose target has already been overtaken no longer owns
+          // the current page state. Do not enqueue its older snapshot, and do
+          // not turn its settlement into an error for the newer request.
+          if (currentRevision > targetRevision && responseRevision < currentRevision) {
+            return project;
+          }
+
+          // A response older than the revision this request owns cannot satisfy
+          // it. This is decided from request/response provenance, not by asking
+          // React whether the dispatch below has committed already.
+          if (responseRevision < targetRevision) {
+            const err = new Error(HYDRATION_STALLED_MESSAGE);
+            err.code = FULL_PROJECT_NOT_APPLIED;
+            err.projectId = id;
+            err.targetRevision = targetRevision;
+            err.responseRevision = responseRevision;
+            throw err;
+          }
+
+          // Matching and newer snapshots are valid full-GET results. Reducer
+          // ordering remains the authority for a revision advance that races
+          // between this observation and the eventual React render.
           onLoaded?.(project);
-          const current = projectFromState(id);
-          if (fullProjectRequestSatisfied(current, targetRevision)) return current;
-          // The store advanced past this request while it was open: a newer
-          // ensure owns the need, so settle quietly instead of failing it.
-          if (projectRevisionOf(current) > targetRevision) return project;
-          const err = new Error(HYDRATION_STALLED_MESSAGE);
-          err.code = FULL_PROJECT_NOT_APPLIED;
-          err.projectId = id;
-          err.targetRevision = targetRevision;
-          err.responseRevision = projectRevisionOf(project);
-          throw err;
+          return project;
         })
         .finally(() => {
           // Retire this exact request only — a newer key keeps its own slot.

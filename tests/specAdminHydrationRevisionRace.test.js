@@ -16,6 +16,7 @@ import { reducer } from "../src/store/StoreContext.jsx";
 import { projectTotals } from "../src/store/helpers.js";
 import {
   FULL_PROJECT_NOT_APPLIED,
+  FULL_PROJECT_RESPONSE_MISMATCH,
   INITIAL_HYDRATION_LOAD_STATE,
   ITEMS_SOURCE_FULL,
   ITEMS_SOURCE_SUMMARY,
@@ -98,7 +99,7 @@ async function settle(times = 4) {
  * Real store harness: real reducer + real loader, wired as StoreProvider wires them
  * ------------------------------------------------------------------ */
 
-function createStoreHarness() {
+function createStoreHarness({ deferLoadedDispatch = false } = {}) {
   let state = { projects: [], materials: [], ready: false };
   const listeners = new Set();
   /** every fetch the loader actually started, newest last */
@@ -106,6 +107,7 @@ function createStoreHarness() {
   /** every distinct request key the loader ever opened */
   const openedKeys = [];
   let seenKeys = new Set();
+  const queuedLoadedActions = [];
 
   const notify = () => {
     listeners.forEach((fn) => fn());
@@ -125,7 +127,9 @@ function createStoreHarness() {
       return d.promise;
     },
     onLoaded: (project) => {
-      dispatch({ type: "PROJECT_ENSURE", project, itemsSource: ITEMS_SOURCE_FULL });
+      const action = { type: "PROJECT_ENSURE", project, itemsSource: ITEMS_SOURCE_FULL };
+      if (deferLoadedDispatch) queuedLoadedActions.push(action);
+      else dispatch(action);
     },
   });
 
@@ -158,6 +162,24 @@ function createStoreHarness() {
     fetches,
     recordKeys,
     openedKeys,
+    queuedLoadedActions,
+    commitNextLoaded() {
+      const action = queuedLoadedActions.shift();
+      if (action) dispatch(action);
+      return action || null;
+    },
+    commitLoadedRevision(revision) {
+      const index = queuedLoadedActions.findIndex(
+        (action) => projectRevisionOf(action.project) === Number(revision)
+      );
+      if (index < 0) return null;
+      const [action] = queuedLoadedActions.splice(index, 1);
+      dispatch(action);
+      return action;
+    },
+    commitAllLoaded() {
+      while (queuedLoadedActions.length) dispatch(queuedLoadedActions.shift());
+    },
     /** revisions requested, in the order their requests were opened */
     requestedRevisions: () => openedKeys.map((key) => Number(key.split("@")[1])),
     hydrateSummaries: (projects) => dispatch({ type: "HYDRATE", payload: { projects } }),
@@ -246,10 +268,6 @@ function mountSpecEditor(harness, id = PROJECT_ID) {
       setLoadState({ key: requestKey, pending: true, error: null });
       harness.actions
         .ensureFullProject(id, targetRevision)
-        .then(() => {
-          if (cancelled) return;
-          setLoadState((prev) => (prev.key === requestKey ? { ...prev, pending: false } : prev));
-        })
         .catch((err) => {
           if (cancelled) return;
           setLoadState((prev) =>
@@ -375,6 +393,233 @@ describe("F-01 reviewer blocker — old id-keyed inflight (permanent RED referen
     });
     expect(strandedView.view).not.toBe("ready");
     expect(strandedView.stalled).toBe(true);
+  });
+});
+
+describe("F-01 deferred React dispatch settlement", () => {
+  it("OLD_REACT_TIMING_REPRO: immediate post-dispatch state assertion falsely rejects FULL203", async () => {
+    let state = {
+      projects: [{ ...summaryProject({ revision: 203 }), itemsSource: ITEMS_SOURCE_SUMMARY }],
+      materials: [],
+    };
+    const queued = [];
+    const response = fullProject({ revision: 203 });
+
+    const oldSettlement = Promise.resolve().then(() => {
+      queued.push({ type: "PROJECT_ENSURE", project: response, itemsSource: ITEMS_SOURCE_FULL });
+      const current = state.projects[0];
+      if (!isFullProject(current) || projectRevisionOf(current) < 203) {
+        const error = new Error("old synchronous assertion");
+        error.code = FULL_PROJECT_NOT_APPLIED;
+        throw error;
+      }
+      return current;
+    });
+
+    await expect(oldSettlement).rejects.toMatchObject({ code: FULL_PROJECT_NOT_APPLIED });
+    expect(isFullProject(state.projects[0])).toBe(false);
+
+    state = reducer(state, queued.shift());
+    expect(state.projects[0]).toMatchObject({ revision: 203, itemsSource: ITEMS_SOURCE_FULL });
+  });
+
+  it("VALID_FULL203_SETTLEMENT: resolves before the queued React reducer commit", async () => {
+    const h = createStoreHarness({ deferLoadedDispatch: true });
+    h.hydrateSummaries([summaryProject({ revision: 203 })]);
+    const job = h.actions.ensureFullProject(PROJECT_ID, 203);
+    await settle();
+
+    h.fetches[0].resolve(fullProject({ revision: 203 }));
+    await expect(job).resolves.toMatchObject({ revision: 203 });
+
+    expect(h.queuedLoadedActions).toHaveLength(1);
+    expect(isFullProject(h.project())).toBe(false);
+    h.commitNextLoaded();
+    expect(h.project()).toMatchObject({ revision: 203, itemsSource: ITEMS_SOURCE_FULL });
+  });
+
+  it("PAGE_LOADING_OWNERSHIP: remains safely loading between valid settlement and context commit", async () => {
+    const h = createStoreHarness({ deferLoadedDispatch: true });
+    h.hydrateSummaries([summaryProject({ revision: 203 })]);
+    const page = mountSpecEditor(h);
+    await settle();
+
+    h.fetches[0].resolve(fullProject({ revision: 203 }));
+    await settle();
+
+    expect(page.view).toBe("loading");
+    expect(page.loadState).toMatchObject({
+      key: fullProjectRequestKey(PROJECT_ID, 203),
+      pending: true,
+      error: null,
+    });
+    expect(shouldShowSpecEmptyState(h.project())).toBe(false);
+
+    h.commitNextLoaded();
+    await settle();
+    expect(page.view).toBe("ready");
+    expect(page.loadState.pending).toBe(false);
+    page.unmount();
+  });
+
+  it("NEWER_RESPONSE_BEHAVIOR: a FULL203 response validly satisfies target202", async () => {
+    const h = createStoreHarness({ deferLoadedDispatch: true });
+    h.hydrateSummaries([summaryProject({ revision: 202 })]);
+    const job = h.actions.ensureFullProject(PROJECT_ID, 202);
+    await settle();
+    h.fetches[0].resolve(fullProject({ revision: 203, items: fixtureItems(3, "newer") }));
+
+    await expect(job).resolves.toMatchObject({ revision: 203 });
+    expect(h.queuedLoadedActions).toHaveLength(1);
+    h.commitNextLoaded();
+    expect(h.project()).toMatchObject({ revision: 203, itemsSource: ITEMS_SOURCE_FULL });
+    expect(h.project().items[0].id).toMatch(/^newer_/);
+  });
+
+  it("OLDER_RESPONSE_BEHAVIOR: FULL202 cannot satisfy target203 or enqueue stale items", async () => {
+    const h = createStoreHarness({ deferLoadedDispatch: true });
+    h.hydrateSummaries([summaryProject({ revision: 203 })]);
+    const job = h.actions.ensureFullProject(PROJECT_ID, 203);
+    await settle();
+    h.fetches[0].resolve(fullProject({ revision: 202 }));
+
+    await expect(job).rejects.toMatchObject({
+      code: FULL_PROJECT_NOT_APPLIED,
+      targetRevision: 203,
+      responseRevision: 202,
+    });
+    expect(h.queuedLoadedActions).toHaveLength(0);
+    expect(h.project()).toMatchObject({ revision: 203, itemsSource: ITEMS_SOURCE_SUMMARY });
+  });
+
+  it("fails closed when a full response belongs to another project", async () => {
+    const h = createStoreHarness({ deferLoadedDispatch: true });
+    h.hydrateSummaries([summaryProject({ revision: 203 })]);
+    const job = h.actions.ensureFullProject(PROJECT_ID, 203);
+    await settle();
+    h.fetches[0].resolve(fullProject({ id: "wrong_project", revision: 203 }));
+
+    await expect(job).rejects.toMatchObject({
+      code: FULL_PROJECT_RESPONSE_MISMATCH,
+      projectId: PROJECT_ID,
+      responseProjectId: "wrong_project",
+    });
+    expect(h.queuedLoadedActions).toHaveLength(0);
+  });
+
+  it("DISPATCH_COMMIT_GAP: queued FULL202 cannot overtake SUMMARY203", async () => {
+    const h = createStoreHarness({ deferLoadedDispatch: true });
+    h.hydrateSummaries([summaryProject({ revision: 202 })]);
+    const page = mountSpecEditor(h);
+    await settle();
+
+    h.fetches[0].resolve(fullProject({ revision: 202, items: fixtureItems(2, "r202") }));
+    await settle();
+    expect(h.queuedLoadedActions).toHaveLength(1);
+    expect(page.view).toBe("loading");
+
+    h.hydrateSummaries([summaryProject({ revision: 203, itemCount: 3 })]);
+    await settle();
+    expect(h.requestedRevisions()).toEqual([202, 203]);
+
+    h.commitNextLoaded();
+    expect(h.project()).toMatchObject({ revision: 203, itemsSource: ITEMS_SOURCE_SUMMARY });
+
+    h.fetches[1].resolve(fullProject({ revision: 203, items: fixtureItems(3, "r203") }));
+    await settle();
+    h.commitNextLoaded();
+    await settle();
+
+    expect(page.view).toBe("ready");
+    expect(h.project()).toMatchObject({ revision: 203, itemsSource: ITEMS_SOURCE_FULL });
+    expect(h.project().items[0].id).toMatch(/^r203_/);
+    page.unmount();
+  });
+
+  it("TRUE_EMPTY and 206-item responses stay loading until their deferred commits", async () => {
+    for (const fixture of [
+      { revision: 1, itemCount: 0, items: [] },
+      { revision: 202, itemCount: 206, items: fixtureItems(206, "real") },
+    ]) {
+      const h = createStoreHarness({ deferLoadedDispatch: true });
+      h.hydrateSummaries([summaryProject({ revision: fixture.revision, itemCount: fixture.itemCount })]);
+      const page = mountSpecEditor(h);
+      await settle();
+      h.fetches[0].resolve(fullProject(fixture));
+      await settle();
+
+      expect(page.view).toBe("loading");
+      expect(shouldShowSpecEmptyState(h.project())).toBe(false);
+      h.commitNextLoaded();
+      await settle();
+
+      expect(page.view).toBe("ready");
+      expect(h.project().items).toHaveLength(fixture.itemCount);
+      expect(shouldShowSpecEmptyState(h.project())).toBe(fixture.itemCount === 0);
+      page.unmount();
+    }
+  });
+
+  it("MULTI_REVISION: hostile deferred commit order still converges to FULL204", async () => {
+    const h = createStoreHarness({ deferLoadedDispatch: true });
+    h.hydrateSummaries([summaryProject({ revision: 202 })]);
+    const page = mountSpecEditor(h);
+    await settle();
+    h.hydrateSummaries([summaryProject({ revision: 203 })]);
+    await settle();
+    h.hydrateSummaries([summaryProject({ revision: 204 })]);
+    await settle();
+    expect(h.requestedRevisions()).toEqual([202, 203, 204]);
+
+    h.fetches[2].resolve(fullProject({ revision: 204, items: fixtureItems(4, "r204") }));
+    h.fetches[0].resolve(fullProject({ revision: 202, items: fixtureItems(2, "r202") }));
+    h.fetches[1].resolve(fullProject({ revision: 203, items: fixtureItems(3, "r203") }));
+    await settle();
+
+    // Only FULL204 is eligible to enqueue: the two older requests observe that
+    // the store already needs 204 and settle as superseded.
+    expect(h.queuedLoadedActions.map((action) => action.project.revision)).toEqual([204]);
+    h.commitLoadedRevision(204);
+    await settle();
+
+    expect(page.view).toBe("ready");
+    expect(h.project()).toMatchObject({ revision: 204, itemsSource: ITEMS_SOURCE_FULL });
+    expect(h.project().items[0].id).toMatch(/^r204_/);
+    expect(h.fetches).toHaveLength(3);
+    page.unmount();
+  });
+
+  it("PROJECT_SWITCH: queued A commit cannot own B loading or error state", async () => {
+    const h = createStoreHarness({ deferLoadedDispatch: true });
+    h.hydrateSummaries([
+      summaryProject({ id: "p_A", revision: 10, itemCount: 2 }),
+      summaryProject({ id: "p_B", revision: 20, itemCount: 3 }),
+    ]);
+    const pageA = mountSpecEditor(h, "p_A");
+    await settle();
+    h.fetches[0].resolve(fullProject({ id: "p_A", revision: 10, items: fixtureItems(2, "a") }));
+    await settle();
+    expect(h.queuedLoadedActions).toHaveLength(1);
+
+    pageA.unmount();
+    const pageB = mountSpecEditor(h, "p_B");
+    await settle();
+    expect(pageB.view).toBe("loading");
+
+    h.commitLoadedRevision(10);
+    await settle();
+    expect(pageB.view).toBe("loading");
+    expect(pageB.current.loadError).toBeNull();
+
+    h.fetches[1].resolve(fullProject({ id: "p_B", revision: 20, items: fixtureItems(3, "b") }));
+    await settle();
+    expect(pageB.view).toBe("loading");
+    h.commitLoadedRevision(20);
+    await settle();
+
+    expect(pageB.view).toBe("ready");
+    expect(h.state.projects.find((project) => project.id === "p_B").items[0].id).toMatch(/^b_/);
+    pageB.unmount();
   });
 });
 
@@ -951,16 +1196,16 @@ describe("SpecEditorPage wiring", () => {
 
   it("scopes load state transitions to the owning request key", () => {
     const occurrences = (haystack, needle) => haystack.split(needle).length - 1;
-    // Both settlement handlers (.then and .catch) must be guarded, or a settled
-    // rev202 request can still write over the live rev203 load state.
+    // Success deliberately leaves the request pending until context renders the
+    // FULL project. Only failures settle page-local state, and they remain keyed.
     const settlement = effect.slice(
       effect.indexOf("actions.ensureFullProject("),
       effect.indexOf("return () => {")
     );
-    expect(settlement).toContain(".then(() => {");
+    expect(settlement).not.toContain(".then(");
     expect(settlement).toContain(".catch((err) => {");
-    expect(occurrences(settlement, "if (cancelled) return;")).toBe(2);
-    expect(occurrences(settlement, "prev.key === requestKey")).toBe(2);
+    expect(occurrences(settlement, "if (cancelled) return;")).toBe(1);
+    expect(occurrences(settlement, "prev.key === requestKey")).toBe(1);
     // The idle branch is key-scoped too, so it cannot mark a newer key settled.
     const idleBranch = effect.slice(effect.indexOf("if (!shouldRequest)"), effect.indexOf("let cancelled"));
     expect(idleBranch).toContain("prev.key === requestKey");

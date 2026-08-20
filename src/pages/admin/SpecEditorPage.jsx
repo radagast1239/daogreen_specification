@@ -341,10 +341,6 @@ export default function SpecEditorPage() {
     let cancelled = false;
     setLoadState({ key: requestKey, pending: true, error: null });
     actions.ensureFullProject(id, targetRevision)
-      .then(() => {
-        if (cancelled) return;
-        setLoadState((prev) => (prev.key === requestKey ? { ...prev, pending: false } : prev));
-      })
       .catch((err) => {
         if (cancelled) return;
         setLoadState((prev) => (prev.key === requestKey ? { key: requestKey, pending: false, error: err } : prev));
