@@ -598,7 +598,7 @@ describe("HTTP security for history endpoints", () => {
 
 describe("F-02 effective invariant regression lock", () => {
   it("keeps the historical immutability regression outcome-based", () => {
-    const source = fs.readFileSync(new URL(import.meta.url), "utf8");
+    const source = fs.readFileSync(new URL(import.meta.url), "utf8").replace(/\r\n/g, "\n");
     const behaviorName = ["keeps historical V1 metadata", "and exports frozen"].join(" ");
     const start = source.indexOf(behaviorName);
     const end = source.indexOf("\n  });\n});", start);
