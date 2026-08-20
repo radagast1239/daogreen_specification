@@ -631,8 +631,8 @@ export function StoreProvider({ children }) {
         dispatch({ type: "PROJECT_ENSURE", project: p, itemsSource: ITEMS_SOURCE_FULL });
         return p;
       },
-      async ensureFullProject(id) {
-        return fullProjectLoaderRef.current.load(id);
+      async ensureFullProject(id, revision) {
+        return fullProjectLoaderRef.current.load(id, revision);
       },
       applyItemsVisibilityPatch(projectId, itemIds, patch) {
         requireHydratedProject(projectId);

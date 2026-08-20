@@ -42,7 +42,10 @@ import {
 } from "../../store/helpers.js";
 import { useStore } from "../../store/StoreContext.jsx";
 import {
+  INITIAL_HYDRATION_LOAD_STATE,
   isFullProject,
+  planFullProjectHydration,
+  resolveHydrationLoadState,
   resolveSpecEditorHydrationView,
   shouldShowSpecEmptyState,
 } from "../../store/projectHydration.js";
@@ -171,8 +174,10 @@ export default function SpecEditorPage() {
   const [tab, setTab] = useState("spec");
   const [versionMsg, setVersionMsg] = useState("");
   const [linkOpen, setLinkOpen] = useState(false);
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState(null);
+  // Keyed by request identity (project + revision basis), never by project id
+  // alone: a settled rev202 GET must not report success for a live rev203 one.
+  const [loadState, setLoadState] = useState(INITIAL_HYDRATION_LOAD_STATE);
+  const [hydrationRetry, setHydrationRetry] = useState(0);
   const [companyName, setCompanyName] = useState("Daogreen");
   const [linkTemplate, setLinkTemplate] = useState("");
   const [activity, setActivity] = useState([]);
@@ -316,29 +321,38 @@ export default function SpecEditorPage() {
     api.listSectionTemplates().then(setSectionTemplates).catch(() => setSectionTemplates([]));
   }, [project?.updatedAt]);
 
-  const needsFullProject = Boolean(id) && !(project?.id === id && isFullProject(project));
+  // requestKey encodes the revision basis, so a rev202 -> rev203 summary arrival
+  // re-runs this effect even though shouldRequest stays true the whole time.
+  const { shouldRequest, targetRevision, requestKey } = planFullProjectHydration({
+    requestedId: id,
+    project,
+  });
 
   useEffect(() => {
     if (!id) return undefined;
-    if (!needsFullProject) {
-      setLoading(false);
-      setLoadError(null);
+    if (!shouldRequest) {
+      setLoadState((prev) =>
+        prev.key === requestKey && !prev.pending && !prev.error
+          ? prev
+          : { key: requestKey, pending: false, error: null }
+      );
       return undefined;
     }
     let cancelled = false;
-    setLoadError(null);
-    setLoading(true);
-    actions.ensureFullProject(id)
-      .catch((err) => {
-        if (!cancelled) setLoadError(err);
+    setLoadState({ key: requestKey, pending: true, error: null });
+    actions.ensureFullProject(id, targetRevision)
+      .then(() => {
+        if (cancelled) return;
+        setLoadState((prev) => (prev.key === requestKey ? { ...prev, pending: false } : prev));
       })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
+      .catch((err) => {
+        if (cancelled) return;
+        setLoadState((prev) => (prev.key === requestKey ? { key: requestKey, pending: false, error: err } : prev));
       });
     return () => {
       cancelled = true;
     };
-  }, [id, actions, needsFullProject]);
+  }, [id, actions, shouldRequest, requestKey, targetRevision, hydrationRetry]);
 
   useEffect(() => {
     if (!isFullProject(project) || project.id !== id) return;
@@ -366,11 +380,13 @@ export default function SpecEditorPage() {
     ]);
   }, [actions, project?.id, refreshAvailableMaterials]);
 
+  const { requestActive, loadError } = resolveHydrationLoadState(requestKey, loadState);
   const hydrationView = resolveSpecEditorHydrationView({
     requestedId: id,
     project,
     loadError,
-    loadPending: loading,
+    loadPending: requestActive,
+    requestActive,
   });
 
   if (hydrationView.view === "loading") {
@@ -391,12 +407,10 @@ export default function SpecEditorPage() {
               type="button"
               className="btn btn-primary"
               onClick={() => {
-                setLoadError(null);
-                setLoading(true);
-                actions.ensureFullProject(id)
-                  .then(() => setLoadError(null))
-                  .catch(setLoadError)
-                  .finally(() => setLoading(false));
+                // Re-enter the one hydration effect so the retry always targets
+                // the revision the store needs now, never a settled stale promise.
+                setLoadState({ key: requestKey, pending: true, error: null });
+                setHydrationRetry((n) => n + 1);
               }}
             >
               Повторить
