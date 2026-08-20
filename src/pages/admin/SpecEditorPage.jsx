@@ -375,6 +375,14 @@ export default function SpecEditorPage() {
       refreshAvailableMaterials(),
     ]);
   }, [actions, project?.id, refreshAvailableMaterials]);
+  // These hooks must run for summary/loading and full renders alike. Keeping
+  // them above the hydration returns prevents the summary -> full transition
+  // from changing SpecEditorPage's hook order.
+  const uploadedSchemes = useMemo(
+    () => listUploadedSchemes(project?.manualParams),
+    [project?.manualParams]
+  );
+  const [bomTwinRepairBusy, setBomTwinRepairBusy] = useState(false);
 
   const { requestActive, loadError } = resolveHydrationLoadState(requestKey, loadState);
   const hydrationView = resolveSpecEditorHydrationView({
@@ -527,10 +535,6 @@ export default function SpecEditorPage() {
 
   const floorPlanEntry = getFloorPlanEntry(project.manualParams);
   const floorPlanUrl = floorPlanEntry.url || getFloorPlanUrl(project.manualParams);
-  const uploadedSchemes = useMemo(
-    () => listUploadedSchemes(project.manualParams),
-    [project.manualParams]
-  );
   const showFloorPlanPin = uploadedSchemes.length > 0 && workspaceView === "design";
 
   const saveFloorPlanUrl = (url, meta = {}) => {
@@ -752,7 +756,6 @@ export default function SpecEditorPage() {
     }
   };
 
-  const [bomTwinRepairBusy, setBomTwinRepairBusy] = useState(false);
   const handleRepairBomTwins = async () => {
     if (!project?.id || bomTwinRepairBusy) return;
     const ok = await confirm({
