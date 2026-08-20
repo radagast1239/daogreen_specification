@@ -338,9 +338,20 @@ export function buildClientProjectFromRelease(workingProject, snapshotItemsOrPar
         assetsPinned,
       }
     : null;
+  const historicalRevision = Number(parsed.projectMeta?.revision) > 0
+    ? Number(parsed.projectMeta.revision)
+    : Number(versionRow?.versionNumber) || 1;
+  const historicalPublishedAt = String(
+    versionRow?.createdAt || parsed.publishedAt || "",
+  );
+  const historicalCreatedAt = String(
+    parsed.projectMeta?.createdAt || historicalPublishedAt,
+  );
 
   return {
-    id: workingProject?.id || parsed.projectMeta?.id || "",
+    id: historicalMode
+      ? (parsed.projectMeta?.id || versionRow?.projectId || "")
+      : (workingProject?.id || parsed.projectMeta?.id || ""),
     ...metaFields,
     rooms: parsed.coolingRooms || [],
     farmPower: parsed.farmPower || { devices: [] },
@@ -364,10 +375,10 @@ export function buildClientProjectFromRelease(workingProject, snapshotItemsOrPar
     installationDoneAt: historicalMode ? "" : (workingProject?.installationDoneAt || ""),
     lastClientActivityAt: historicalMode ? "" : (workingProject?.lastClientActivityAt || ""),
     clientTokenExpiresAt: historicalMode ? "" : (workingProject?.clientTokenExpiresAt || ""),
-    revision: Number(workingProject?.revision) || 1,
+    revision: historicalMode ? historicalRevision : (Number(workingProject?.revision) || 1),
     version: Number(versionRow?.versionNumber) || Number(parsed.projectMeta?.versionNumber) || Number(workingProject?.version) || 0,
-    createdAt: workingProject?.createdAt || "",
-    updatedAt: workingProject?.updatedAt || "",
+    createdAt: historicalMode ? historicalCreatedAt : (workingProject?.createdAt || ""),
+    updatedAt: historicalMode ? historicalPublishedAt : (workingProject?.updatedAt || ""),
     historical: !!historicalMode,
     historicalMode: !!historicalMode,
     historicalVersionId: versionRow?.id || null,

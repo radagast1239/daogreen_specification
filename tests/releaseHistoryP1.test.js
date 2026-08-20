@@ -18,6 +18,7 @@ import {
 
 const require = createRequire(import.meta.url);
 const express = require("../backend/node_modules/express");
+const XLSX = require("../backend/node_modules/xlsx");
 
 const testId = `${Date.now()}-${Math.random().toString(16).slice(2)}`;
 const tempDir = path.join(os.tmpdir(), `daogreen-history-p1-${testId}`);
@@ -36,6 +37,7 @@ let buildClientProjectFromRelease;
 let loadPublishedReleaseSnapshot;
 let adminAuthMiddleware;
 let projectsApi;
+let initActivityLog;
 
 function lockedUpdate(id, patch) {
   const revision = Number(db.prepare("SELECT revision FROM projects WHERE id = ?").get(id)?.revision) || 1;
@@ -117,6 +119,7 @@ beforeAll(async () => {
   const projectsMod = await import("../backend/src/routes/projects.js");
   const releaseMod = await import("../backend/src/services/publishedReleaseService.js");
   const authMod = await import("../backend/src/auth.js");
+  const activityMod = await import("../backend/src/services/activityLog.js");
   db = dbMod.db;
   initDb = dbMod.initDb;
   loadProject = dbMod.loadProject;
@@ -130,6 +133,8 @@ beforeAll(async () => {
   adminAuthMiddleware = authMod.adminAuthMiddleware;
   projectsApi = projectsMod.default;
   initDb();
+  initActivityLog = activityMod.initActivityLog;
+  initActivityLog();
 });
 
 beforeEach(() => {
@@ -139,6 +144,7 @@ beforeEach(() => {
   db.prepare("DELETE FROM project_items").run();
   db.prepare("DELETE FROM files").run();
   db.prepare("DELETE FROM frame_drawings").run();
+  db.prepare("DELETE FROM project_activity").run();
   db.prepare("DELETE FROM materials").run();
   db.prepare("DELETE FROM projects").run();
   seedMaterial();
@@ -421,5 +427,194 @@ describe("HTTP security for history endpoints", () => {
       expect(excel.status).toBe(200);
       expect(excel.headers.get("content-type")).toMatch(/spreadsheetml/);
     });
+  });
+
+  it("keeps historical V1 metadata and exports frozen after effective live mutations without read-side writes", async () => {
+    const url = writeUpload("immutable-meta.png", "immutable-meta-v1");
+    seedProject("p1", "Frozen Project", "tok-meta", url, "it_meta");
+    db.prepare(`
+      UPDATE projects
+      SET revision = 64,
+          created_at = '2020-01-02 03:04:05',
+          updated_at = '2020-02-03 04:05:06'
+      WHERE id = 'p1'
+    `).run();
+    const v1 = createVersion("p1", "publisher-v1", { force: true });
+    const v1Row = db.prepare("SELECT created_at FROM spec_versions WHERE id = ?").get(v1.id);
+    // Make live updatedAt observably older before the normal mutation below.
+    // This is fixture setup only; the mutation under test still goes through updateProject.
+    db.prepare("UPDATE projects SET updated_at = '2021-03-04 05:06:07' WHERE id = 'p1'").run();
+
+    const auth = { "x-admin-key": "history-p1-test-key" };
+    const canonicalPreview = (body) => {
+      const parsed = JSON.parse(body);
+      delete parsed.branding;
+      delete parsed.brandingNote;
+      return JSON.stringify(parsed);
+    };
+    const workbookRows = (buffer) => {
+      const workbook = XLSX.read(buffer, { type: "buffer" });
+      return XLSX.utils.sheet_to_json(workbook.Sheets[workbook.SheetNames[0]], {
+        header: 1,
+        raw: true,
+        defval: "",
+      });
+    };
+    const dbReadState = () => ({
+      project: db.prepare(`
+        SELECT revision, updated_at, name, client, status, comment
+        FROM projects WHERE id = 'p1'
+      `).get(),
+      versions: db.prepare(`
+        SELECT id, version_number, created_at, created_by, summary, snapshot, release_comment
+        FROM spec_versions WHERE project_id = 'p1' ORDER BY version_number
+      `).all(),
+      activity: db.prepare("SELECT COUNT(*) AS c FROM project_activity WHERE project_id = 'p1'").get().c,
+      files: db.prepare("SELECT COUNT(*) AS c FROM files WHERE project_id = 'p1'").get().c,
+    });
+
+    await withApp(async (port) => {
+      const base = `http://127.0.0.1:${port}/api/projects/p1/versions/${v1.id}`;
+      const getText = async (suffix) => {
+        const response = await fetch(`${base}${suffix}`, { headers: auth });
+        const body = await response.text();
+        if (!response.ok) throw new Error(`${suffix} ${response.status} ${body}`);
+        return body;
+      };
+      const getBuffer = async (suffix) => {
+        const response = await fetch(`${base}${suffix}`, { headers: auth });
+        const body = Buffer.from(await response.arrayBuffer());
+        if (!response.ok) throw new Error(`${suffix} ${response.status} ${body.toString("utf8")}`);
+        return body;
+      };
+
+      const previewBeforeTexts = await Promise.all([
+        getText("/client-preview"),
+        getText("/client-preview"),
+        getText("/client-preview"),
+      ]);
+      expect(previewBeforeTexts[1]).toBe(previewBeforeTexts[0]);
+      expect(previewBeforeTexts[2]).toBe(previewBeforeTexts[0]);
+      const previewBefore = JSON.parse(previewBeforeTexts[0]);
+      const pdfBefore = await getText("/pdf");
+      const excelBeforeBuffers = await Promise.all([
+        getBuffer("/excel"),
+        getBuffer("/excel"),
+        getBuffer("/excel"),
+      ]);
+      const excelBeforeHashes = excelBeforeBuffers.map((buffer) => createHash("sha256").update(buffer).digest("hex"));
+      expect(new Set(excelBeforeHashes).size).toBe(1);
+      const excelBeforeRows = workbookRows(excelBeforeBuffers[0]);
+
+      const liveAfterMutation = lockedUpdate("p1", {
+        name: "LIVE Project",
+        client: "LIVE Client",
+        status: "draft",
+        comment: "LIVE comment",
+        items: [item("it_meta", {
+          name: "LIVE item",
+          qty: 9,
+          price: 999,
+          clientNote: "LIVE client note",
+          specComment: "LIVE spec comment",
+          supplier: "LIVE supplier",
+          supplierPublicComment: "LIVE supplier public comment",
+          link: "https://live.example/item",
+          status: "bought",
+        })],
+      });
+      expect(liveAfterMutation.revision).toBe(65);
+
+      const previewAfterText = await getText("/client-preview");
+      const previewAfter = JSON.parse(previewAfterText);
+      const pdfAfter = await getText("/pdf");
+      const excelAfter = await getBuffer("/excel");
+
+      // Effective F-02 invariant: the selected historical release is unchanged,
+      // regardless of which live-field guard or implementation detail enforces it.
+      expect(canonicalPreview(previewAfterText)).toBe(canonicalPreview(previewBeforeTexts[0]));
+      expect(pdfAfter).toBe(pdfBefore);
+      expect(workbookRows(excelAfter)).toEqual(excelBeforeRows);
+      expect(previewAfter.project).toEqual(previewBefore.project);
+      expect(previewAfter.project.revision).toBe(64);
+      expect(previewAfter.project.createdAt).toBe("2020-01-02 03:04:05");
+      expect(previewAfter.project.updatedAt).toBe(v1Row.created_at);
+      expect(previewAfter.project.name).toBe("Frozen Project");
+      expect(previewAfter.project.comment).toBe("Comment A");
+      expect(previewAfter.project.items[0]).toMatchObject({
+        name: "Bolt",
+        qty: 2,
+        price: 100,
+        status: "not_bought",
+      });
+
+      const currentLive = loadProject("p1");
+      const currentClient = buildClientProjectFromRelease(
+        currentLive,
+        loadPublishedReleaseSnapshot(currentLive),
+        { historicalMode: false, overlayLive: true },
+      );
+      expect(currentClient.revision).toBe(65);
+      expect(currentClient.updatedAt).toBe(currentLive.updatedAt);
+      expect(currentClient.items[0].status).toBe("bought");
+
+      const v2 = createVersion("p1", "publisher-v2", { force: true });
+      expect(v2.id).not.toBe(v1.id);
+      expect(v2.versionNumber).toBe(2);
+      const historicalV1 = buildHistoricalClientPreview("p1", v1.id, loadProject("p1")).project;
+      const historicalV2 = buildHistoricalClientPreview("p1", v2.id, loadProject("p1")).project;
+      const v1AfterV2Text = await getText("/client-preview");
+      expect(canonicalPreview(v1AfterV2Text)).toBe(canonicalPreview(previewBeforeTexts[0]));
+      // The HTTP boundary converts frozen image manifest entries to accessUrl DTOs;
+      // compare the service object separately from that deliberate representation.
+      expect({ ...historicalV1, clientImages: undefined }).toEqual({
+        ...previewBefore.project,
+        clientImages: undefined,
+      });
+      expect(historicalV2).toMatchObject({
+        name: "LIVE Project",
+        client: "LIVE Client",
+        comment: "LIVE comment",
+        revision: 65,
+      });
+      expect(historicalV2.items[0]).toMatchObject({ name: "LIVE item", qty: 9, price: 999 });
+
+      const stateBeforeReads = dbReadState();
+      await getText("/client-preview");
+      await getText("/pdf");
+      await getBuffer("/excel");
+      expect(dbReadState()).toEqual(stateBeforeReads);
+
+      const exposed = JSON.stringify(previewAfter.project);
+      expect(previewAfter.project).not.toHaveProperty("clientToken");
+      expect(previewAfter.project).not.toHaveProperty("manualParams");
+      expect(exposed).not.toMatch(/"(?:internalNote|supplierInternalNote|adminKey|absolutePath|filesystem|serverPath)"\s*:/i);
+      expect(exposed).not.toContain("history-p1-test-key");
+      expect(exposed).not.toContain(tempDir);
+      expect(previewAfter.releaseComment).toBeNull();
+    });
+  });
+});
+
+describe("F-02 effective invariant regression lock", () => {
+  it("keeps the historical immutability regression outcome-based", () => {
+    const source = fs.readFileSync(new URL(import.meta.url), "utf8");
+    const behaviorName = ["keeps historical V1 metadata", "and exports frozen"].join(" ");
+    const start = source.indexOf(behaviorName);
+    const end = source.indexOf("\n  });\n});", start);
+    expect(start).toBeGreaterThan(-1);
+    expect(end).toBeGreaterThan(start);
+
+    const behavior = source.slice(start, end);
+    const effectiveAssertions = [
+      ["canonicalPreview(previewAfterText)", ").toBe(canonicalPreview(previewBeforeTexts[0]))"].join(""),
+      ["expect(pdfAfter)", ".toBe(pdfBefore)"].join(""),
+      ["expect(workbookRows(excelAfter))", ".toEqual(excelBeforeRows)"].join(""),
+      ["expect(dbReadState())", ".toEqual(stateBeforeReads)"].join(""),
+    ];
+    for (const assertion of effectiveAssertions) expect(behavior).toContain(assertion);
+    expect(behavior).toContain("/client-preview");
+    expect(behavior).toContain("/pdf");
+    expect(behavior).toContain("/excel");
   });
 });

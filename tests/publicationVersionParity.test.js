@@ -155,7 +155,13 @@ function versionState(projectId) {
 function businessPayload(snapshot) {
   const copy = structuredClone(snapshot);
   delete copy.publishedAt;
-  if (copy.projectMeta) delete copy.projectMeta.versionNumber;
+  if (copy.projectMeta) {
+    // Publication identity/provenance changes between otherwise identical
+    // releases; it is not client business-content drift.
+    delete copy.projectMeta.versionNumber;
+    delete copy.projectMeta.revision;
+    delete copy.projectMeta.createdAt;
+  }
   return copy;
 }
 

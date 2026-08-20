@@ -49,6 +49,10 @@ export function buildPublishedProjectMeta(project = {}) {
     sowingArea: project?.sowingArea ?? "",
     status: String(project?.status || ""),
     versionNumber: Number(project?.version) || 0,
+    // Historical DTO provenance. `updatedAt` intentionally comes from the
+    // immutable spec_versions.created_at publication timestamp instead.
+    revision: Number(project?.revision) || 1,
+    createdAt: String(project?.createdAt || ""),
   };
 }
 
